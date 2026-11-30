@@ -1,8 +1,26 @@
 :root {
+  --color-page-background: #EAF3FB;
+  --color-stage-area: #EAF3FB;
+  --color-stage: #F7FBFF;
+  --color-body-text: #1F3A5F;
+  --color-label-text: #1F3A5F;
+  --color-heading: #12263F;
+  --color-stage-border: #1F3A5F;
+  --color-crosshair: #1F3A5F;
+  --color-grid-fine: #DCE8F4;
+  --color-grid-major: #9DB8D2;
+  --color-card-border: #B9CDE0;
+  --color-card-shadow: rgb(18 38 63 / 7%);
+  --color-dancer-1: #12263F;
+  --color-dancer-2: #1F3A5F;
+  --color-dancer-3: #2C5282;
+  --color-dancer-4: #315F8C;
+  --color-dancer-5: #3B6C9E;
+  --color-dancer-6: #4D7FA8;
   color-scheme: light;
   font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
-  color: #252a33;
-  background: #f5f3ee;
+  color: var(--color-body-text);
+  background: var(--color-page-background);
   font-synthesis: none;
   text-rendering: optimizeLegibility;
 }
@@ -15,6 +33,8 @@ body {
   min-width: 320px;
   min-height: 100vh;
   margin: 0;
+  color: var(--color-body-text);
+  background: var(--color-page-background);
 }
 
 .app-shell {
@@ -37,7 +57,7 @@ body {
 
 .eyebrow {
   margin: 0 0 7px;
-  color: #666b75;
+  color: var(--color-label-text);
   font-size: 0.72rem;
   font-weight: 700;
   letter-spacing: 0.1em;
@@ -51,28 +71,30 @@ p {
 
 h1 {
   margin-bottom: 0;
+  color: var(--color-heading);
   font-size: clamp(1.7rem, 4vw, 2.25rem);
   letter-spacing: -0.04em;
 }
 
 h2 {
   margin-bottom: 0;
+  color: var(--color-heading);
   font-size: clamp(1.2rem, 3vw, 1.55rem);
   letter-spacing: -0.025em;
 }
 
 .workspace-status {
   margin: 0;
-  color: #555d68;
+  color: var(--color-body-text);
   font-size: 0.95rem;
 }
 
 .workspace-card {
   padding: clamp(18px, 4vw, 32px);
-  border: 1px solid #e1ded6;
+  border: 1px solid var(--color-card-border);
   border-radius: 20px;
-  background: #fff;
-  box-shadow: 0 12px 32px rgb(34 39 47 / 5%);
+  background: var(--color-stage);
+  box-shadow: 0 12px 32px var(--color-card-shadow);
 }
 
 .workspace-heading {
@@ -81,24 +103,24 @@ h2 {
 
 .workspace-summary {
   margin: 0;
-  color: #555d68;
+  color: var(--color-body-text);
   text-align: right;
 }
 
 .stage-placeholder {
-  display: grid;
+  position: relative;
   min-height: clamp(250px, 52vw, 520px);
-  place-items: center;
-  border: 1px dashed #c9c6be;
   border-radius: 14px;
-  background: #faf9f6;
-  color: #6a6e76;
-  text-align: center;
+  background: var(--color-stage-area);
+  overflow: hidden;
 }
 
-.stage-placeholder p {
-  margin: 0;
-  padding: 16px;
+.stage-placeholder canvas {
+  position: absolute;
+  inset: 0;
+  display: block;
+  width: 100%;
+  height: 100%;
 }
 
 @media (max-width: 600px) {

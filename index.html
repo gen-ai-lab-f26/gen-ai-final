@@ -3,7 +3,7 @@
   <head>
     <meta charset="utf-8">
     <meta name="viewport" content="width=device-width, initial-scale=1">
-    <meta name="theme-color" content="#f5f3ee">
+    <meta name="theme-color" content="#EAF3FB">
     <title>Stage Blocking</title>
     <link rel="stylesheet" href="styles.css">
     <script src="app.js" defer></script>
@@ -27,8 +27,14 @@
             </div>
             <p id="workspace-summary" class="workspace-summary"></p>
           </div>
-          <div class="stage-placeholder" aria-label="Stage workspace">
-            <p>Stage canvas will appear here.</p>
+          <div class="stage-placeholder">
+            <canvas
+              id="stage-canvas"
+              role="img"
+              aria-label="40 by 30 foot stage grid. Backstage is at the top and the front and audience side is at the bottom."
+            >
+              Stage grid: 40 feet wide by 30 feet deep, with backstage at the top and the front and audience side at the bottom.
+            </canvas>
           </div>
         </section>
       </main>

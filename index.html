@@ -1,0 +1,37 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <meta name="theme-color" content="#f5f3ee">
+    <title>Stage Blocking</title>
+    <link rel="stylesheet" href="styles.css">
+    <script src="app.js" defer></script>
+  </head>
+  <body>
+    <div class="app-shell">
+      <header class="app-header">
+        <div>
+          <p class="eyebrow">FORMATION PLANNER</p>
+          <h1>Stage Blocking</h1>
+        </div>
+        <p id="workspace-status" class="workspace-status" role="status">Loading workspace…</p>
+      </header>
+
+      <main>
+        <section class="workspace-card" aria-labelledby="workspace-title">
+          <div class="workspace-heading">
+            <div>
+              <p class="eyebrow">YOUR WORKSPACE</p>
+              <h2 id="workspace-title">Plan your formations</h2>
+            </div>
+            <p id="workspace-summary" class="workspace-summary"></p>
+          </div>
+          <div class="stage-placeholder" aria-label="Stage workspace">
+            <p>Stage canvas will appear here.</p>
+          </div>
+        </section>
+      </main>
+    </div>
+  </body>
+</html>

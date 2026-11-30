@@ -39,3 +39,9 @@ Log as you go. A check you ran beats a check you planned. Never invent a result,
 ## 5. Known limits
 
 *What it still can't do, or does badly. Say it before someone else finds it.*
+
+## Implementation checks
+
+- **Phase A, step 1:** Python's built-in `HTMLParser` verified the page structure and local CSS/JS references; passed.
+- **Phase A, step 1:** Static state checks verified 16 unique dancers, two formations, and 32 normalized position entries; passed.
+- **JavaScript runtime check:** Not run because Node.js is unavailable in this environment (`node: command not found`). Browser verification remains pending.

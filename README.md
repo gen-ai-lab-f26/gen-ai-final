@@ -1,9 +1,9 @@
-# [Product name]
+# Blockr
 
-> **One line:** [Who is it for, and what job does it do for them?]
+> **One line:** AI-assisted stage-blocking for dance team leaders and choreographers to create and adapt performance formations.
 
-- **Team:** [Names]
-- **Product Page:** `https://gen-ai-lab-f26.github.io/[your-repo]/`
+- **Team:** ll5353 (solo)
+- **Product Page:** `https://gen-ai-lab-f26.github.io/gen-ai-final/`
 - **Live app or demo:** [Link, if you have one]
 
 ## Start here

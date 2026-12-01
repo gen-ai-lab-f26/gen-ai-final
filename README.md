@@ -60,6 +60,18 @@ cd <your-repo>
 
 Pull before you start (`git pull`), commit when something works, and push when you're done (`git push`). Pushing from your cube asks for your GitHub username and a password: use a personal access token (GitHub → Settings → Developer settings → Personal access tokens), never your GitHub password. Treat the token like a password and keep it out of the repo.
 
-## Running it
+## Running locally
 
-[Ask your agent to write the exact install and run commands here and in `AGENTS.md`.]
+The backend uses only Python's standard library. Copy `.env.example` to `.env` and set
+`OPENROUTER_API_KEY` there. `OPENROUTER_MODEL` is optional and defaults to
+`openai/gpt-4o-mini`.
+
+```bash
+python3 server.py
+```
+
+Open `http://127.0.0.1:8000`. Run the backend checks with:
+
+```bash
+python3 -m unittest -v
+```

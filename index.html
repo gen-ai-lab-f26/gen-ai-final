@@ -4,37 +4,135 @@
     <meta charset="utf-8">
     <meta name="viewport" content="width=device-width, initial-scale=1">
     <meta name="theme-color" content="#EAF3FB">
-    <title>Stage Blocking</title>
+    <title>Blockr</title>
     <link rel="stylesheet" href="styles.css">
+    <script src="geometry.js" defer></script>
     <script src="app.js" defer></script>
   </head>
   <body>
     <div class="app-shell">
       <header class="app-header">
-        <div>
-          <p class="eyebrow">FORMATION PLANNER</p>
-          <h1>Stage Blocking</h1>
+        <div class="header-identity">
+          <h1 class="app-brand">Blockr</h1>
+          <p id="workspace-summary" class="workspace-summary" aria-live="polite"></p>
+          <div id="workspace-name-area" class="workspace-name-area">
+            <h2 id="workspace-title" tabindex="0" title="Double-click to rename this performance">Plan your formations</h2>
+            <input id="workspace-name-input" type="text" maxlength="60" aria-label="Performance name" hidden>
+          </div>
         </div>
         <p id="workspace-status" class="workspace-status" role="status">Loading workspace…</p>
+        <details class="file-menu">
+          <summary>File</summary>
+          <div class="file-menu-items">
+            <button id="save-json" class="toolbar-button" type="button">Save JSON</button>
+            <button id="load-json" class="toolbar-button" type="button">Load JSON</button>
+            <button id="new-show" class="toolbar-button" type="button">New show</button>
+            <input id="load-json-file" type="file" accept=".json,application/json" hidden>
+          </div>
+        </details>
       </header>
 
       <main>
         <section class="workspace-card" aria-labelledby="workspace-title">
-          <div class="workspace-heading">
-            <div>
-              <p class="eyebrow">YOUR WORKSPACE</p>
-              <h2 id="workspace-title">Plan your formations</h2>
+          <div id="workspace-layout" class="workspace-layout">
+            <div class="stage-column">
+              <div class="stage-placeholder" role="group" aria-label="Interactive stage">
+                <canvas
+                  id="stage-canvas"
+                  role="img"
+                  aria-label="40 by 30 foot stage grid with draggable dancer dots snapped to grid intersections. Dancer names appear below each dot."
+                >
+                  Stage grid: 40 feet wide by 30 feet deep, with backstage at the top and the front and audience side at the bottom.
+                </canvas>
+              </div>
+              <section class="formation-tools" aria-label="Formation timeline">
+                <div class="formation-strip-row">
+                  <div id="formation-strip" class="formation-strip" role="group" aria-label="Formations"></div>
+                  <button id="add-formation" class="toolbar-button add-formation-button" type="button">+ Add formation</button>
+                </div>
+                <div class="playback-controls">
+                  <button id="play-pause" class="toolbar-button" type="button">Play</button>
+                  <label for="timeline-scrubber">Timeline</label>
+                  <input id="timeline-scrubber" type="range" min="0" max="4" step="0.01" value="0">
+                  <output id="timeline-time" for="timeline-scrubber">0.00 s</output>
+                </div>
+                <p id="timeline-help" class="timeline-help" aria-live="polite"></p>
+                <p id="editor-error" class="editor-error" role="alert" hidden></p>
+              </section>
             </div>
-            <p id="workspace-summary" class="workspace-summary"></p>
-          </div>
-          <div class="stage-placeholder">
-            <canvas
-              id="stage-canvas"
-              role="img"
-              aria-label="40 by 30 foot stage grid. Backstage is at the top and the front and audience side is at the bottom."
-            >
-              Stage grid: 40 feet wide by 30 feet deep, with backstage at the top and the front and audience side at the bottom.
-            </canvas>
+            <aside class="workspace-side" aria-label="Show controls">
+              <details class="dancer-panel" open>
+                <summary>Dancer controls</summary>
+                <div class="dancer-toolbar" role="group" aria-label="Dancer controls">
+                  <div class="roster-actions">
+                    <button id="add-dancer" class="toolbar-button" type="button">+ Add Dancer</button>
+                    <button id="remove-dancer" class="toolbar-button" type="button">- Remove</button>
+                    <label class="rename-control" for="rename-dancer">
+                      Selected dancer name
+                      <input id="rename-dancer" type="text" maxlength="28" disabled>
+                    </label>
+                  </div>
+                  <div class="color-control">
+                    <span class="control-label">Dancer color</span>
+                    <div id="color-palette" class="color-palette" role="group" aria-label="Dancer color palette"></div>
+                  </div>
+                </div>
+              </details>
+              <div class="formation-duration-controls" role="group" aria-label="Selected formation timing">
+                <label for="formation-hold-duration">
+                  Stay (seconds)
+                  <input id="formation-hold-duration" type="number" min="0.1" step="0.1" value="4" required>
+                </label>
+                <label for="formation-transition-duration">
+                  Transition to next (seconds)
+                  <input id="formation-transition-duration" type="number" min="0" step="0.1" value="2" required>
+                </label>
+                <p id="transition-speed-summary" class="transition-speed-summary" aria-live="polite"></p>
+              </div>
+              <section class="geometry-panel" aria-labelledby="geometry-title">
+                <div class="geometry-panel-heading">
+                  <h3 id="geometry-title">Geometry checks</h3>
+                  <p id="geometry-summary" class="geometry-summary is-clear" role="status" aria-live="polite">All clear</p>
+                </div>
+                <div class="geometry-settings" role="group" aria-label="Geometry thresholds">
+                  <label for="min-spacing-ft">
+                    Min spacing (ft)
+                    <input id="min-spacing-ft" type="number" min="0" step="0.1" value="3" required>
+                  </label>
+                  <label for="max-speed-ft-per-sec">
+                    Max speed (ft/s)
+                    <input id="max-speed-ft-per-sec" type="number" min="0" step="0.1" value="6" required>
+                  </label>
+                </div>
+                <label class="geometry-show-all">
+                  <input id="geometry-warnings-toggle" type="checkbox" checked>
+                  Show geometry warnings
+                </label>
+                <label class="geometry-show-all">
+                  <input id="geometry-show-all" type="checkbox">
+                  Show all transitions
+                </label>
+                <div id="geometry-issues" class="geometry-issues" aria-live="polite"></div>
+              </section>
+              <section class="ai-chat-panel" aria-labelledby="ai-chat-title">
+                <h3 id="ai-chat-title">AI formation edit</h3>
+                <form id="ai-edit-form">
+                  <label for="ai-edit-instruction">What would you like to change?</label>
+                  <textarea id="ai-edit-instruction" rows="3" maxlength="2000" required placeholder="For example: Move Maya closer to Jo."></textarea>
+                  <button id="ai-edit-submit" class="toolbar-button" type="submit">Suggest preview</button>
+                </form>
+                <p id="ai-chat-status" class="ai-chat-status" role="status" aria-live="polite"></p>
+                <div id="ai-preview" class="ai-preview" hidden>
+                  <p id="ai-preview-explanation" class="ai-preview-explanation"></p>
+                  <p class="ai-preview-help">Ghost dots and geometry checks show the proposed edit. Nothing changes until you accept.</p>
+                  <div class="ai-preview-actions">
+                    <button id="ai-accept" class="toolbar-button" type="button">Accept</button>
+                    <button id="ai-reject" class="toolbar-button" type="button">Reject</button>
+                  </div>
+                </div>
+                <button id="ai-undo" class="toolbar-button ai-undo-button" type="button" disabled>Undo last accepted edit</button>
+              </section>
+            </aside>
           </div>
         </section>
       </main>

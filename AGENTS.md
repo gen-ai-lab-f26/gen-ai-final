@@ -11,9 +11,9 @@ Your agent reads this file first. Keep it short and current.
 
 ## Commands
 
-- **Install:** [Document the verified install command]
-- **Run:** [Document the verified run command]
-- **Check:** [Document the verified check command]
+- **Install:** None; the backend uses Python's standard library.
+- **Run:** `python3 server.py`
+- **Check:** `python3 -m unittest -v`
 
 ## Rules
 

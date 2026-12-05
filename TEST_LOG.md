@@ -68,6 +68,7 @@ Log as you go. A check you ran beats a check you planned. Never invent a result,
 - **Geometry-checks UI redesign:** Static HTML/CSS checks verified responsive timing controls, CSS-variable status colors, whole-column scrolling without nested issue scrolling/clipping, stage indicators, and formation badges. Local HTTP returned 200 for `/`, `/app.js`, `/geometry.js`, and `/styles.css`; visual browser checks remain pending.
 - **AI edit and warning toggle:** Six Python backend unit tests and Python compilation passed. JavaScriptCore syntax and preview lifecycle checks passed for clamping, unknown dancer filtering, proposal geometry, reject-without-change, accept, and undo.
 - **AI edit and warning toggle:** Local HTTP smoke checks returned 200 for static assets and 503 for `/api/edit` with no API key; `.env` ignore and variable-only `.env.example` checks passed. `git diff --check` passed. No live model call was made; browser verification remains pending.
+- **Stage-loading crash fix:** `python3 -m unittest -v` passed (25 tests); JavaScriptCore parsed `app.js` and verified `getMaximumLabelRow()` and normalized snapping; local HTTP returned 200 for `/`, `/app.js`, `/geometry.js`, and `/styles.css`; `git diff --check` passed. Safari WebDriver could not start a session because Safari's “Allow remote automation” setting is disabled, so live stage/dancer/chip rendering, dragging, and AI-preview interaction remain unverified; no AI request was sent.
 
 ## First-round AI edit checks
 

@@ -313,7 +313,7 @@ function getMaximumLabelRow() {
   const labelFootprint =
     Math.min(
       5,
-      (stageLayout.stageWidth / widthFt) * 0.35,
+      (stageLayout.stageWidth / stageBlockingState.stage.widthFt) * 0.35,
       (stageLayout.stageHeight / depthFt) * 0.35,
     ) + 14;
   return Math.max(1, depthFt - Math.ceil(labelFootprint / gridSpacing));

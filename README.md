@@ -75,3 +75,5 @@ Open `http://127.0.0.1:8000`. Run the backend checks with:
 ```bash
 python3 -m unittest -v
 ```
+
+Read the [AI edit logic documentation](./docs/ai-logic.md).

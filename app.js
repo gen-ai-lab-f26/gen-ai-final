@@ -1,9 +1,19 @@
 const DEFAULT_FORMATION_HOLD_SEC = 4;
 const DEFAULT_TRANSITION_SEC = 2;
 const DEFAULT_MAX_SPEED_FT_PER_SEC = 6;
+const DEFAULT_PERFORMANCE_NAME = "Untitled performance";
+const AI_FORMAT_ERROR = "The AI's reply wasn't in the expected format, try rephrasing";
+const AI_ASSERTION_ERROR = "I couldn't build that cleanly, try rephrasing";
+const STAGE_PRESETS = {
+  small: { widthFt: 24, depthFt: 18 },
+  standard: { widthFt: 40, depthFt: 30 },
+  large: { widthFt: 60, depthFt: 40 },
+};
+const SPACING_PRESETS = { tight: 2, normal: 3, roomy: 4 };
+const PACE_PRESETS = { walk: 4, brisk: 6, run: 10 };
 
 const stageBlockingState = {
-  workspaceName: "Plan your formations",
+  performanceName: DEFAULT_PERFORMANCE_NAME,
   stage: {
     widthFt: 40,
     depthFt: 30,
@@ -11,25 +21,28 @@ const stageBlockingState = {
   settings: {
     minSpacingFt: 3,
     maxSpeedFtPerSec: DEFAULT_MAX_SPEED_FT_PER_SEC,
-    showGeometryWarnings: true,
+    geometryChecksEnabled: true,
+    showAllFormations: false,
+    unit: "ft",
+    boxFt: 5,
   },
   dancers: [
-    { id: "d01", name: "Maya", color: "var(--color-dancer-grey)" },
-    { id: "d02", name: "Jo", color: "var(--color-dancer-red)" },
-    { id: "d03", name: "Alex", color: "var(--color-dancer-orange)" },
-    { id: "d04", name: "Avery", color: "var(--color-dancer-yellow)" },
-    { id: "d05", name: "Casey", color: "var(--color-dancer-green)" },
-    { id: "d06", name: "Dakota", color: "var(--color-dancer-teal)" },
-    { id: "d07", name: "Eli", color: "var(--color-dancer-blue)" },
-    { id: "d08", name: "Finley", color: "var(--color-dancer-purple)" },
-    { id: "d09", name: "Harper", color: "var(--color-dancer-pink)" },
-    { id: "d10", name: "Jordan", color: "var(--color-dancer-grey)" },
-    { id: "d11", name: "Kai", color: "var(--color-dancer-red)" },
-    { id: "d12", name: "Lee", color: "var(--color-dancer-orange)" },
-    { id: "d13", name: "Morgan", color: "var(--color-dancer-yellow)" },
-    { id: "d14", name: "Quinn", color: "var(--color-dancer-green)" },
-    { id: "d15", name: "Riley", color: "var(--color-dancer-teal)" },
-    { id: "d16", name: "Sam", color: "var(--color-dancer-blue)" },
+    { id: "d01", name: "Maya", color: "grey" },
+    { id: "d02", name: "Jo", color: "red" },
+    { id: "d03", name: "Alex", color: "orange" },
+    { id: "d04", name: "Avery", color: "yellow" },
+    { id: "d05", name: "Casey", color: "green" },
+    { id: "d06", name: "Dakota", color: "teal" },
+    { id: "d07", name: "Eli", color: "blue" },
+    { id: "d08", name: "Finley", color: "purple" },
+    { id: "d09", name: "Harper", color: "pink" },
+    { id: "d10", name: "Jordan", color: "grey" },
+    { id: "d11", name: "Kai", color: "red" },
+    { id: "d12", name: "Lee", color: "orange" },
+    { id: "d13", name: "Morgan", color: "yellow" },
+    { id: "d14", name: "Quinn", color: "green" },
+    { id: "d15", name: "Riley", color: "teal" },
+    { id: "d16", name: "Sam", color: "blue" },
   ],
   formations: [
     {
@@ -88,12 +101,15 @@ window.stageBlockingState = stageBlockingState;
 
 const stageCanvas = document.querySelector("#stage-canvas");
 const stageContext = stageCanvas.getContext("2d");
-const workspaceSummary = document.querySelector("#workspace-summary");
 const workspaceStatus = document.querySelector("#workspace-status");
 const dancerPanel = document.querySelector(".dancer-panel");
+const aiChatPanel = document.querySelector(".ai-chat-panel");
+const geometryPanel = document.querySelector(".geometry-panel");
+const geometryPanelBadge = document.querySelector("#geometry-panel-badge");
 const workspaceNameArea = document.querySelector("#workspace-name-area");
 const workspaceTitle = document.querySelector("#workspace-title");
 const workspaceNameInput = document.querySelector("#workspace-name-input");
+const editWorkspaceNameButton = document.querySelector("#edit-workspace-name");
 const formationStrip = document.querySelector("#formation-strip");
 const addFormationButton = document.querySelector("#add-formation");
 const playPauseButton = document.querySelector("#play-pause");
@@ -104,10 +120,33 @@ const formationHoldDuration = document.querySelector("#formation-hold-duration")
 const formationTransitionDuration = document.querySelector("#formation-transition-duration");
 const minSpacingInput = document.querySelector("#min-spacing-ft");
 const maxSpeedInput = document.querySelector("#max-speed-ft-per-sec");
-const transitionSpeedSummary = document.querySelector("#transition-speed-summary");
+const stageWidthInput = document.querySelector("#stage-width-ft");
+const stageDepthInput = document.querySelector("#stage-depth-ft");
+const stagePresetInputs = Array.from(
+  document.querySelectorAll('input[name="stage-preset"]'),
+);
+const spacingPresetInputs = Array.from(
+  document.querySelectorAll('input[name="spacing-preset"]'),
+);
+const pacePresetInputs = Array.from(
+  document.querySelectorAll('input[name="pace-preset"]'),
+);
+const customStageControls = document.querySelector("#custom-stage-controls");
+const spacingCustomStatus = document.querySelector("#spacing-custom-status");
+const paceCustomStatus = document.querySelector("#pace-custom-status");
+const geometryUnitInputs = Array.from(
+  document.querySelectorAll('input[name="geometry-unit"]'),
+);
+const boxSizeInput = document.querySelector("#box-size-ft");
+const boxSizeSetting = document.querySelector("#box-size-setting");
+const minSpacingUnitLabel = document.querySelector("#min-spacing-unit");
+const maxSpeedUnitLabel = document.querySelector("#max-speed-unit");
+const geometrySettingsError = document.querySelector("#geometry-settings-error");
+const unitCaption = document.querySelector("#unit-caption");
+const geometryChecksToggle = document.querySelector("#geometry-checks-toggle");
+const geometryCheckOptions = document.querySelector("#geometry-check-options");
 const geometrySummary = document.querySelector("#geometry-summary");
-const geometryShowAllToggle = document.querySelector("#geometry-show-all");
-const geometryWarningsToggle = document.querySelector("#geometry-warnings-toggle");
+const allFormationsToggle = document.querySelector("#all-formations");
 const geometryIssuesList = document.querySelector("#geometry-issues");
 const aiEditForm = document.querySelector("#ai-edit-form");
 const aiEditInstruction = document.querySelector("#ai-edit-instruction");
@@ -127,45 +166,35 @@ const addDancerButton = document.querySelector("#add-dancer");
 const removeDancerButton = document.querySelector("#remove-dancer");
 const renameDancerInput = document.querySelector("#rename-dancer");
 const colorPalette = document.querySelector("#color-palette");
-const dancerColorVariables = [
-  "--color-dancer-grey",
-  "--color-dancer-red",
-  "--color-dancer-orange",
-  "--color-dancer-yellow",
-  "--color-dancer-green",
-  "--color-dancer-teal",
-  "--color-dancer-blue",
-  "--color-dancer-purple",
-  "--color-dancer-pink",
+const themeToggleButton = document.querySelector("#theme-toggle");
+const themeColorMeta = document.querySelector('meta[name="theme-color"]');
+const themeFavicon = document.querySelector("#theme-favicon");
+const brandLogo = document.querySelector("#brand-logo");
+const THEME_STORAGE_KEY = "blockr-theme-v1";
+const dancerColorIds = [
+  "grey",
+  "red",
+  "orange",
+  "yellow",
+  "green",
+  "teal",
+  "blue",
+  "purple",
+  "pink",
+  "ink",
 ];
-const stagePalette = {
-  stage: getComputedStyle(document.documentElement)
-    .getPropertyValue("--color-stage")
-    .trim(),
-  gridFine: getComputedStyle(document.documentElement)
-    .getPropertyValue("--color-grid-fine")
-    .trim(),
-  gridMajor: getComputedStyle(document.documentElement)
-    .getPropertyValue("--color-grid-major")
-    .trim(),
-  crosshair: getComputedStyle(document.documentElement)
-    .getPropertyValue("--color-crosshair")
-    .trim(),
-  border: getComputedStyle(document.documentElement)
-    .getPropertyValue("--color-stage-border")
-    .trim(),
-  label: getComputedStyle(document.documentElement)
-    .getPropertyValue("--color-label-text")
-    .trim(),
-  spacingFlag: getComputedStyle(document.documentElement)
-    .getPropertyValue("--color-error")
-    .trim(),
-  sprintFlag: getComputedStyle(document.documentElement)
-    .getPropertyValue("--color-dancer-orange")
-    .trim(),
-};
+let initialTheme = window.matchMedia("(prefers-color-scheme: dark)").matches
+  ? "dark"
+  : "light";
+try {
+  const savedTheme = window.localStorage.getItem(THEME_STORAGE_KEY);
+  if (savedTheme === "light" || savedTheme === "dark") initialTheme = savedTheme;
+} catch (error) {
+  console.warn("Could not read the saved theme preference.", error);
+}
+document.documentElement.dataset.theme = initialTheme;
 
-let selectedDancerId = null;
+let selectedDancerIds = new Set();
 let selectedFormationIndex = 0;
 let highlightedDancerIds = new Set();
 let highlightedIssueKind = null;
@@ -179,7 +208,6 @@ let previewState = null;
 let previewExplanation = "";
 let isAIRequestPending = false;
 let lastAcceptedEdit = null;
-let showAllGeometryIssues = false;
 let isRenamingFormation = false;
 let nextFormationNumber = stageBlockingState.formations.length + 1;
 let nextDancerId = stageBlockingState.dancers.reduce(
@@ -188,13 +216,22 @@ let nextDancerId = stageBlockingState.dancers.reduce(
 );
 let nextDancerNumber = stageBlockingState.dancers.length + 1;
 let activePointerId = null;
-let dragOffset = null;
+let dragStartPoint = null;
+let dragStartPositions = null;
+let pointerDancerId = null;
+let pointerWasSelected = false;
+let pointerDidDrag = false;
 let stageLayout = null;
 let playbackTime = stageBlockingState.formations[0].startSec;
 let isPlaying = false;
 let animationFrameId = null;
 let playbackStartTimestamp = 0;
 let playbackStartTime = 0;
+const FORMATION_GLIDE_DURATION_MS = 700;
+let isGliding = false;
+let glideStartPositions = null;
+let glideStartTimestamp = 0;
+let reducedMotionQuery = window.matchMedia("(prefers-reduced-motion: reduce)");
 let autosaveTimer = null;
 const AUTOSAVE_KEY = "blockr-current-show-v1";
 
@@ -204,16 +241,81 @@ function getColorValue(variableName) {
     .trim();
 }
 
-const dancerColorValues = new Map(
-  dancerColorVariables.map((variableName) => [variableName, getColorValue(variableName)]),
-);
+function getStyleNumber(variableName) {
+  return Number.parseFloat(getColorValue(variableName));
+}
+
+function normalizeDancerColor(color) {
+  if (dancerColorIds.includes(color)) return color;
+  if (typeof color !== "string") return null;
+  const legacyColor = /^var\(--color-dancer-([a-z]+)\)$/.exec(color)?.[1];
+  return legacyColor && dancerColorIds.includes(legacyColor) ? legacyColor : null;
+}
+
+const dancerColorVariable = (colorId) => `--color-dancer-${colorId}`;
+const dancerColorValues = new Map();
+const stagePalette = {};
+
+function refreshThemeColors() {
+  Object.assign(stagePalette, {
+    stage: getColorValue("--color-stage"),
+    gridFine: getColorValue("--color-grid-fine"),
+    gridMajor: getColorValue("--color-grid-major"),
+    crosshair: getColorValue("--color-crosshair"),
+    selectionRing: getColorValue("--color-selection-ring"),
+    border: getColorValue("--color-stage-border"),
+    label: getColorValue("--color-label-text"),
+    spacingFlag: getColorValue("--color-error"),
+    sprintFlag: getColorValue("--color-dancer-orange"),
+    dancerGlow: getColorValue("--color-dancer-glow"),
+    stageGlow: getColorValue("--color-stage-glow"),
+    shadowOff: getColorValue("--color-shadow-off"),
+    accent: getColorValue("--color-accent"),
+    dancerFont: `600 ${getColorValue("--stage-label-size")} ${getColorValue("--font-body")}`,
+    directionFont: `600 ${getColorValue("--stage-label-size")} ${getColorValue("--font-body")}`,
+    dancerDiameter: getStyleNumber("--stage-dancer-diameter"),
+    dancerGlowBlur: getStyleNumber("--stage-dot-glow-blur"),
+    bracketLength: getStyleNumber("--stage-frame-bracket-length"),
+    frameLineWidth: getStyleNumber("--stage-frame-line-width"),
+  });
+  dancerColorIds.forEach((colorId) => {
+    dancerColorValues.set(colorId, getColorValue(dancerColorVariable(colorId)));
+  });
+}
+
+function applyTheme(theme) {
+  document.documentElement.dataset.theme = theme;
+  themeToggleButton.setAttribute("aria-checked", String(theme === "dark"));
+  themeColorMeta.content = getColorValue("--color-theme-color");
+  brandLogo.src = `assets/blockr-logo-${theme}.svg`;
+  themeFavicon.href = `assets/blockr-mark-${theme}.svg`;
+  refreshThemeColors();
+  colorPalette.querySelectorAll("button").forEach((button) => {
+    button.style.setProperty("--swatch-color", dancerColorValues.get(button.dataset.color));
+  });
+}
+
+function saveThemePreference(theme) {
+  try {
+    window.localStorage.setItem(THEME_STORAGE_KEY, theme);
+  } catch (error) {
+    console.warn("Could not save the theme preference.", error);
+  }
+}
+
+applyTheme(initialTheme);
 
 function getMaximumLabelRow() {
   const { depthFt } = stageBlockingState.stage;
   if (!stageLayout) return depthFt - 2;
 
   const gridSpacing = stageLayout.stageHeight / depthFt;
-  const labelFootprint = getDancerDotRadius() + 14;
+  const labelFootprint =
+    Math.min(
+      5,
+      (stageLayout.stageWidth / widthFt) * 0.35,
+      (stageLayout.stageHeight / depthFt) * 0.35,
+    ) + 14;
   return Math.max(1, depthFt - Math.ceil(labelFootprint / gridSpacing));
 }
 
@@ -221,43 +323,19 @@ function snapNormalizedPosition(position) {
   const { widthFt, depthFt } = stageBlockingState.stage;
   const clampedPosition = clampToStage(position, stageBlockingState.stage);
   return {
-    x: Math.max(1, Math.min(widthFt - 1, Math.round(clampedPosition.x * widthFt))) / widthFt,
+    x:
+      position.x < 0 || position.x > 1
+        ? position.x
+        : Math.max(1, Math.min(widthFt - 1, Math.round(clampedPosition.x * widthFt))) /
+          widthFt,
     y:
       Math.max(1, Math.min(getMaximumLabelRow(), Math.round(clampedPosition.y * depthFt))) /
       depthFt,
   };
 }
 
-function getSnappedPoint(x, y) {
-  const { widthFt, depthFt } = stageBlockingState.stage;
-  const column = Math.max(
-    1,
-    Math.min(
-      widthFt - 1,
-      Math.round(((x - stageLayout.left) / stageLayout.stageWidth) * widthFt),
-    ),
-  );
-  const row = Math.max(
-    1,
-    Math.min(
-      getMaximumLabelRow(),
-      Math.round(((y - stageLayout.top) / stageLayout.stageHeight) * depthFt),
-    ),
-  );
-
-  return {
-    x: stageLayout.left + (column / widthFt) * stageLayout.stageWidth,
-    y: stageLayout.top + (row / depthFt) * stageLayout.stageHeight,
-  };
-}
-
 function getDancerDotRadius() {
-  const { widthFt, depthFt } = stageBlockingState.stage;
-  return Math.min(
-    5,
-    (stageLayout.stageWidth / widthFt) * 0.35,
-    (stageLayout.stageHeight / depthFt) * 0.35,
-  );
+  return stagePalette.dancerDiameter / 2;
 }
 
 function getStageLayout(width, height) {
@@ -268,59 +346,40 @@ function getStageLayout(width, height) {
   const padding = 20;
   const labelsHeight = 2 * (labelGap + labelHeight);
   const availableStageHeight = Math.max(1, height - padding * 2 - labelsHeight);
+  const wingWidthFt = FormationGeometry.wingWidthFt;
   const stageWidth = Math.max(
     1,
     Math.min(
-      width - padding * 2,
+      (width - padding * 2) / (1 + (2 * wingWidthFt) / stageWidthFt),
       availableStageHeight * (stageWidthFt / stageDepthFt),
     ),
   );
   const stageHeight = stageWidth * (stageDepthFt / stageWidthFt);
+  const wingWidth = stageWidth * (wingWidthFt / stageWidthFt);
   const groupHeight = stageHeight + labelsHeight;
   const left = (width - stageWidth) / 2;
   const groupTop = (height - groupHeight) / 2;
   const top = groupTop + labelGap + labelHeight;
 
-  return { width, stageWidth, stageHeight, left, top, groupTop, labelGap };
+  return { width, stageWidth, stageHeight, wingWidth, left, top, groupTop, labelGap };
 }
 
 function findOpenPosition(formation) {
-  const occupied = Object.values(formation.positions);
-  let bestPosition = { x: 0.5, y: 0.5 };
-  let bestDistance = -1;
-  const { widthFt, depthFt } = stageBlockingState.stage;
-
-  for (let row = 1; row <= getMaximumLabelRow(); row += 1) {
-    for (let column = 1; column < widthFt; column += 1) {
-      const candidate = { x: column / widthFt, y: row / depthFt };
-      const nearestDistance = occupied.length
-        ? Math.min(
-            ...occupied.map((position) =>
-              Math.hypot(
-                (candidate.x - position.x) * stageBlockingState.stage.widthFt,
-                (candidate.y - position.y) * stageBlockingState.stage.depthFt,
-              ),
-            ),
-          )
-        : Infinity;
-
-      if (nearestDistance > bestDistance) {
-        bestPosition = candidate;
-        bestDistance = nearestDistance;
-      }
-    }
-  }
-
-  return bestPosition;
+  return FormationGeometry.findOpenPosition(
+    formation.positions,
+    stageBlockingState.stage,
+    getMaximumLabelRow(),
+    2,
+  );
 }
 
 function synchronizeFormationPositions() {
-  const dancerIds = new Set(stageBlockingState.dancers.map((dancer) => dancer.id));
-
   stageBlockingState.formations.forEach((formation) => {
-    Object.keys(formation.positions).forEach((dancerId) => {
-      if (!dancerIds.has(dancerId)) delete formation.positions[dancerId];
-    });
+    formation.positions = FormationGeometry.sanitizePositions(
+      formation.positions,
+      stageBlockingState.dancers,
+      stageBlockingState.stage,
+    );
 
     stageBlockingState.dancers.forEach((dancer) => {
       if (!formation.positions[dancer.id]) {
@@ -344,6 +403,27 @@ function updateFormationStartTimes() {
       startSec += formation.holdSec + formation.transitionSec;
     }
   });
+}
+
+function easeInOutProgress(progress) {
+  return progress * progress * (3 - 2 * progress);
+}
+
+function interpolatePositions(fromPositions, toPositions, progress) {
+  const easedProgress = easeInOutProgress(Math.max(0, Math.min(1, progress)));
+  return Object.fromEntries(
+    stageBlockingState.dancers.map((dancer) => {
+      const fromPosition = fromPositions[dancer.id];
+      const toPosition = toPositions[dancer.id];
+      return [
+        dancer.id,
+        {
+          x: fromPosition.x + (toPosition.x - fromPosition.x) * easedProgress,
+          y: fromPosition.y + (toPosition.y - fromPosition.y) * easedProgress,
+        },
+      ];
+    }),
+  );
 }
 
 function getTimelineEndSec() {
@@ -374,23 +454,46 @@ function getPositionsAtTime(time) {
       0,
       Math.min(1, (time - transitionStart) / from.transitionSec),
     );
-    const easedProgress = progress * progress * (3 - 2 * progress);
-    return Object.fromEntries(
-      stageBlockingState.dancers.map((dancer) => {
-        const fromPosition = from.positions[dancer.id];
-        const toPosition = to.positions[dancer.id];
-        return [
-          dancer.id,
-          {
-            x: fromPosition.x + (toPosition.x - fromPosition.x) * easedProgress,
-            y: fromPosition.y + (toPosition.y - fromPosition.y) * easedProgress,
-          },
-        ];
-      }),
-    );
+    return interpolatePositions(from.positions, to.positions, progress);
   }
 
   return formations[formations.length - 1].positions;
+}
+
+function getCurrentDisplayPositions(timestamp = performance.now()) {
+  if (isGliding && glideStartPositions) {
+    const progress = Math.min(
+      1,
+      (timestamp - glideStartTimestamp) / FORMATION_GLIDE_DURATION_MS,
+    );
+    return interpolatePositions(
+      glideStartPositions,
+      getCurrentFormation().positions,
+      progress,
+    );
+  }
+  return getPositionsAtTime(playbackTime);
+}
+
+function startFormationGlide(fromPositions) {
+  if (animationFrameId !== null) cancelAnimationFrame(animationFrameId);
+  animationFrameId = null;
+  glideStartPositions = Object.fromEntries(
+    stageBlockingState.dancers.map((dancer) => [
+      dancer.id,
+      { ...fromPositions[dancer.id] },
+    ]),
+  );
+  glideStartTimestamp = performance.now();
+  isGliding = !reducedMotionQuery.matches;
+  playbackTime = getCurrentFormation().startSec;
+  if (!isGliding) glideStartPositions = null;
+  updateFormationControls();
+  updateControls();
+  refreshGeometryIssues();
+  renderStage();
+  if (isGliding) animationFrameId = requestAnimationFrame(animatePlayback);
+  else scheduleAutosave();
 }
 
 function isAtFormationStart() {
@@ -398,7 +501,13 @@ function isAtFormationStart() {
 }
 
 function isEditingDisabled() {
-  return isPlaying || isAIRequestPending || previewPositions !== null || !isAtFormationStart();
+  return (
+    isPlaying ||
+    isGliding ||
+    isAIRequestPending ||
+    previewPositions !== null ||
+    !isAtFormationStart()
+  );
 }
 
 function setEditorError(message) {
@@ -407,33 +516,39 @@ function setEditorError(message) {
 }
 
 function renderGeometryIssues() {
+  if (!stageBlockingState.settings.geometryChecksEnabled) {
+    geometryPanelBadge.hidden = true;
+    geometryPanelBadge.textContent = "";
+    geometryPanelBadge.setAttribute("aria-label", "");
+    geometrySummary.textContent = "";
+    geometryIssuesList.replaceChildren();
+    geometryIssueListSignature = null;
+    return;
+  }
+
   const issues = previewPositions === null ? geometryIssues : previewGeometryIssues;
-  const warningsEnabled = stageBlockingState.settings.showGeometryWarnings;
+  const showAllFormations = stageBlockingState.settings.showAllFormations;
   const selectedIssues = issues.filter((issue) =>
     issue.kind === "spacing"
       ? issue.formationIndex === selectedFormationIndex
       : issue.fromFormationIndex === selectedFormationIndex,
   );
-  const issueCount = selectedIssues.length;
+  const visibleIssues = showAllFormations ? issues : selectedIssues;
+  const issueCount = visibleIssues.length;
+  geometryPanelBadge.hidden = issueCount === 0;
+  geometryPanelBadge.textContent = "";
+  geometryPanelBadge.setAttribute("aria-label", "Geometry issues present");
   geometrySummary.textContent =
-    !warningsEnabled
-      ? "Warnings off"
-      : issueCount === 0
-        ? "All clear"
-        : `${issueCount} issue${issueCount === 1 ? "" : "s"}`;
-  geometrySummary.classList.toggle("is-clear", warningsEnabled && issueCount === 0);
-  geometrySummary.classList.toggle("has-issues", warningsEnabled && issueCount > 0);
-  geometrySummary.classList.toggle("is-disabled", !warningsEnabled);
+    issueCount === 0 ? "ALL CLEAR" : `${issueCount} ISSUE${issueCount === 1 ? "" : "S"}`;
+  geometrySummary.classList.toggle("is-clear", issueCount === 0);
+  geometrySummary.classList.toggle("has-issues", issueCount > 0);
 
-  const visibleIssues = !warningsEnabled
-    ? []
-    : showAllGeometryIssues
-      ? issues
-      : selectedIssues;
   const signature = JSON.stringify([
     selectedFormationIndex,
-    showAllGeometryIssues,
-    warningsEnabled,
+    showAllFormations,
+    stageBlockingState.settings.unit,
+    stageBlockingState.settings.boxFt,
+    stageBlockingState.settings.maxSpeedFtPerSec,
     previewPositions !== null,
     isEditingDisabled(),
     visibleIssues.map((issue) => [
@@ -455,20 +570,12 @@ function renderGeometryIssues() {
   geometryIssueListSignature = signature;
   geometryIssuesList.replaceChildren();
 
-  if (!warningsEnabled) {
-    const hiddenMessage = document.createElement("p");
-    hiddenMessage.className = "geometry-issue-empty";
-    hiddenMessage.textContent = "Geometry warnings are hidden.";
-    geometryIssuesList.append(hiddenMessage);
-    return;
-  }
-
   if (visibleIssues.length === 0) {
     const emptyMessage = document.createElement("p");
     emptyMessage.className = "geometry-issue-empty";
-    emptyMessage.textContent = showAllGeometryIssues
-      ? "No issues."
-      : `No issues for ${stageBlockingState.formations[selectedFormationIndex].name}.`;
+    emptyMessage.textContent = showAllFormations
+      ? "No issues in any formation."
+      : `No issues in ${stageBlockingState.formations[selectedFormationIndex].name}.`;
     geometryIssuesList.append(emptyMessage);
     return;
   }
@@ -487,29 +594,50 @@ function renderGeometryIssues() {
     statusDot.className = "geometry-issue-dot";
     statusDot.setAttribute("aria-hidden", "true");
 
-    const dancerNames = document.createElement("span");
-    dancerNames.className = "geometry-issue-dancers";
-    dancerNames.textContent =
-      issue.kind === "spacing" ? issue.dancerNames.join(" & ") : issue.dancerName;
+    const dancerNames =
+      issue.kind === "spacing"
+        ? issue.dancerIds
+            .map(
+              (dancerId, index) =>
+                issue.dancerNames?.[index] ||
+                stageBlockingState.dancers.find((dancer) => dancer.id === dancerId)?.name ||
+                `Dancer ${dancerId}`,
+            )
+            .join(" and ")
+        : issue.dancerName ||
+          stageBlockingState.dancers.find((dancer) => dancer.id === issue.dancerIds[0])?.name ||
+          `Dancer ${issue.dancerIds[0]}`;
 
-    const separator = document.createElement("span");
-    separator.className = "geometry-issue-separator";
-    separator.setAttribute("aria-hidden", "true");
-    separator.textContent = "·";
-
+    const copy = document.createElement("span");
+    copy.className = "geometry-issue-copy";
+    const summary = document.createElement("span");
+    summary.className = "geometry-issue-summary";
     const detail = document.createElement("span");
     detail.className = "geometry-issue-detail";
     if (issue.kind === "spacing") {
+      summary.textContent = `${dancerNames} are very close`;
       detail.textContent =
-        `${formatGeometryNumber(issue.distanceFt)} ft apart (min ${formatGeometryNumber(issue.limitFt)} ft)`;
+        `About ${formatFeet(issue.distanceFt)} apart (minimum ${formatFeet(issue.limitFt)})`;
+    } else if (issue.kind === "data") {
+      summary.textContent = `${dancerNames} has a transition data error`;
+      detail.textContent = "The distance is greater than the stage diagonal. Check the saved positions.";
     } else {
       const duration = getSuggestedTransitionDuration(issue);
-      detail.textContent = issue.impossible
-        ? `no transition time · needs at least ${duration === null ? "no finite duration" : formatDuration(duration)}`
-        : `${formatGeometryNumber(issue.requiredSpeedFtPerSec)} ft/s · needs at least ${duration === null ? "no finite duration" : formatDuration(duration)}`;
+      const requiredSpeed =
+        issue.transitionDurationSec > 0
+          ? issue.distanceFt / issue.transitionDurationSec
+          : Infinity;
+      const pace = paceNameForSpeed(requiredSpeed);
+      const targetPace = paceNameForSpeed(issue.maxSpeedFtPerSec);
+      const durationText =
+        duration === null ? "no safe time" : `${formatGeometryNumber(duration)} secs`;
+      summary.textContent = `${dancerNames} needs more time for this transition`;
+      detail.textContent =
+        `Covers ${formatFeet(issue.distanceFt)} in ${formatGeometryNumber(issue.transitionDurationSec)} secs, which is a ${pace}. Give ${dancerNames} ${durationText} for a ${targetPace}.`;
     }
 
-    row.append(statusDot, dancerNames, separator, detail);
+    copy.append(summary, detail);
+    row.append(statusDot, copy);
     item.append(row);
 
     if (issue.kind === "sprint") {
@@ -519,12 +647,12 @@ function renderGeometryIssues() {
       setTimeButton.className = "geometry-set-time";
       setTimeButton.disabled = duration === null || isEditingDisabled();
       setTimeButton.textContent =
-        duration === null ? "No finite time" : `Set time to ${formatDuration(duration)}`;
+        duration === null ? "Unavailable" : `Give ${formatGeometryNumber(duration)} secs`;
       setTimeButton.setAttribute(
         "aria-label",
         duration === null
-          ? `No finite transition time can resolve ${issue.dancerName}'s speed issue`
-          : `Set ${issue.fromFormationName} transition to ${formatDuration(duration)}`,
+          ? `No safe transition time for ${dancerNames}`
+          : `Give ${dancerNames} ${formatGeometryNumber(duration)} seconds for a ${paceNameForSpeed(issue.maxSpeedFtPerSec)}`,
       );
       setTimeButton.addEventListener("click", () => setTransitionToSuggestedTime(issue));
       item.append(setTimeButton);
@@ -546,9 +674,11 @@ function renderGeometryIssues() {
     geometryIssuesList.append(group);
   };
 
-  if (!showAllGeometryIssues) {
+  if (!showAllFormations) {
     const spacingIssues = visibleIssues.filter((issue) => issue.kind === "spacing");
-    const transitionIssues = visibleIssues.filter((issue) => issue.kind === "sprint");
+    const transitionIssues = visibleIssues.filter(
+      (issue) => issue.kind === "sprint" || issue.kind === "data",
+    );
     appendIssueGroup(
       `${stageBlockingState.formations[selectedFormationIndex].name} spacing`,
       spacingIssues,
@@ -581,7 +711,7 @@ function renderGeometryIssues() {
 
   const transitionGroups = new Map();
   visibleIssues
-    .filter((issue) => issue.kind === "sprint")
+    .filter((issue) => issue.kind === "sprint" || issue.kind === "data")
     .forEach((issue) => {
       const key = `${issue.fromFormationIndex}:${issue.toFormationIndex}`;
       if (!transitionGroups.has(key)) {
@@ -597,12 +727,12 @@ function renderGeometryIssues() {
     .map((group) => {
       group.issues.sort(
         (first, second) =>
-          (second.impossible ? Infinity : second.requiredSpeedFtPerSec) -
-          (first.impossible ? Infinity : first.requiredSpeedFtPerSec),
+          (second.dataError || second.impossible ? Infinity : second.requiredSpeedFtPerSec) -
+          (first.dataError || first.impossible ? Infinity : first.requiredSpeedFtPerSec),
       );
       return {
         ...group,
-        worstSpeed: group.issues[0].impossible
+        worstSpeed: group.issues[0].dataError || group.issues[0].impossible
           ? Infinity
           : group.issues[0].requiredSpeedFtPerSec,
       };
@@ -618,11 +748,10 @@ function renderGeometryIssues() {
 
 function getSuggestedTransitionDuration(issue) {
   if (!Number.isFinite(issue.minimumDurationSec)) return null;
-  const roundedUp = Math.max(
-    0,
-    Math.ceil((issue.minimumDurationSec - 1e-9) * 10) / 10,
+  return Math.min(
+    30,
+    Math.max(0, Math.ceil((issue.minimumDurationSec - 1e-9) * 2) / 2),
   );
-  return issue.impossible && roundedUp === 0 ? 0.1 : roundedUp;
 }
 
 function setTransitionToSuggestedTime(issue) {
@@ -647,40 +776,81 @@ function formatGeometryNumber(value) {
   return Number.isInteger(value) ? String(value) : value.toFixed(1);
 }
 
+function getDisplayUnitValue(valueFt) {
+  const { unit, boxFt } = stageBlockingState.settings;
+  return unit === "box" ? GeometryUnits.feetToBoxes(valueFt, boxFt) : valueFt;
+}
+
+function formatUnitQuantity(valueFt, isSpeed = false) {
+  const settings = stageBlockingState.settings;
+  const roundedValue = Number(getDisplayUnitValue(valueFt).toFixed(1));
+  const unitName =
+    settings.unit === "box"
+      ? roundedValue === 1
+        ? "box"
+        : "boxes"
+      : "ft";
+  return `${formatGeometryNumber(roundedValue)} ${unitName}${isSpeed ? "/s" : ""}`;
+}
+
+function formatUnitInput(valueFt) {
+  return String(Number(getDisplayUnitValue(valueFt).toFixed(2)));
+}
+
 function formatDuration(seconds) {
   return Number.isFinite(seconds) ? `${formatGeometryNumber(seconds)} s` : "no finite duration";
 }
 
+function formatFeet(distanceFt) {
+  const roundedValue = Number(distanceFt.toFixed(1));
+  return `${formatGeometryNumber(roundedValue)} ft`;
+}
+
+function paceNameForSpeed(speedFtPerSec) {
+  if (speedFtPerSec < 4.5) return "walk";
+  if (speedFtPerSec < 7) return "brisk walk";
+  if (speedFtPerSec <= 11) return "run";
+  return "sprint";
+}
+
 function formatSprintIssue(distance) {
-  const transitionName =
-    `Transition ${distance.fromFormationName} to ${distance.toFormationName}`;
-  if (distance.impossible) {
-    return `${transitionName}: ${distance.dancerName}: ${distance.impossibleReason} (${formatGeometryNumber(distance.distanceFt)} ft, max ${formatGeometryNumber(distance.maxSpeedFtPerSec)} ft/s). Needs at least ${formatDuration(distance.minimumDurationSec)}.`;
-  }
-  return `${transitionName}: ${distance.dancerName} needs ${formatGeometryNumber(distance.requiredSpeedFtPerSec)} ft/s (${formatGeometryNumber(distance.distanceFt)} ft in ${formatGeometryNumber(distance.transitionDurationSec)} s, max ${formatGeometryNumber(distance.maxSpeedFtPerSec)} ft/s). Needs at least ${formatDuration(distance.minimumDurationSec)}.`;
+  const requiredSpeed =
+    distance.transitionDurationSec > 0
+      ? distance.distanceFt / distance.transitionDurationSec
+      : Infinity;
+  const duration = getSuggestedTransitionDuration(distance);
+  return `${distance.dancerName} covers ${formatFeet(distance.distanceFt)} in ${formatDuration(distance.transitionDurationSec)}, which is a ${paceNameForSpeed(requiredSpeed)}. Give ${distance.dancerName} ${duration === null ? "no safe time" : formatDuration(duration)} to make it a ${paceNameForSpeed(distance.maxSpeedFtPerSec)}.`;
 }
 
 function refreshGeometryIssues() {
-  geometryIssues = collectGeometryIssues(stageBlockingState);
+  const checksEnabled = stageBlockingState.settings.geometryChecksEnabled;
+  geometryIssues = checksEnabled ? collectGeometryIssues(stageBlockingState) : [];
+  previewGeometryIssues =
+    checksEnabled && previewState !== null
+      ? collectGeometryIssues({
+          ...previewState,
+          settings: { ...previewState.settings, geometryChecksEnabled: true },
+        })
+      : [];
   refreshFormationIssueBadges();
 
   renderGeometryIssues();
-  updateTransitionSpeedSummary();
 }
 
 function refreshFormationIssueBadges() {
-  const issues = previewPositions === null ? geometryIssues : previewGeometryIssues;
-  const warningsEnabled = stageBlockingState.settings.showGeometryWarnings;
+  const issues = stageBlockingState.settings.geometryChecksEnabled
+    ? previewPositions === null
+      ? geometryIssues
+      : previewGeometryIssues
+    : [];
   const badgeSignature = JSON.stringify([
-    warningsEnabled,
     stageBlockingState.formations.map((_, formationIndex) =>
-      warningsEnabled
-        ? issues.filter(
-            (issue) =>
-              (issue.kind === "spacing" && issue.formationIndex === formationIndex) ||
-              (issue.kind === "sprint" && issue.fromFormationIndex === formationIndex),
-          ).length
-        : 0,
+      issues.filter(
+        (issue) =>
+          (issue.kind === "spacing" && issue.formationIndex === formationIndex) ||
+          ((issue.kind === "sprint" || issue.kind === "data") &&
+            issue.fromFormationIndex === formationIndex),
+      ).length,
     ),
   ]);
   if (badgeSignature !== geometryIssueBadgeSignature) {
@@ -690,6 +860,7 @@ function refreshFormationIssueBadges() {
 }
 
 function collectGeometryIssues(state) {
+  if (!state.settings.geometryChecksEnabled) return [];
   const { dancers, formations, settings, stage } = state;
   const issues = [];
   formations.forEach((formation, formationIndex) => {
@@ -703,30 +874,35 @@ function collectGeometryIssues(state) {
           dancerNames: violation.dancerNames,
           distanceFt: violation.distanceFt,
           limitFt: violation.limitFt,
-          message: `${formation.name}: ${violation.dancerNames[0]} and ${violation.dancerNames[1]} are ${violation.distanceFt.toFixed(1)} ft apart`,
+          message: `${violation.dancerNames[0]} and ${violation.dancerNames[1]} are very close (about ${formatFeet(violation.distanceFt)} apart).`,
         });
       },
     );
   });
 
   sprintDistances(formations, dancers, stage, settings.maxSpeedFtPerSec)
-    .filter((distance) => distance.flagged)
+    .filter((distance) => distance.flagged || distance.dataError)
     .forEach((distance) => {
+      const isDataError = distance.dataError;
       issues.push({
-        kind: "sprint",
+        kind: isDataError ? "data" : "sprint",
         fromFormationIndex: distance.fromFormationIndex,
         toFormationIndex: distance.toFormationIndex,
         fromFormationName: distance.fromFormationName,
         toFormationName: distance.toFormationName,
         dancerIds: [distance.dancerId],
+        dancerName: distance.dancerName,
         distanceFt: distance.distanceFt,
         transitionDurationSec: distance.transitionDurationSec,
         requiredSpeedFtPerSec: distance.requiredSpeedFtPerSec,
         minimumDurationSec: distance.minimumDurationSec,
         impossible: distance.impossible,
+        dataError: isDataError,
         impossibleReason: distance.impossibleReason,
         maxSpeedFtPerSec: distance.maxSpeedFtPerSec,
-        message: formatSprintIssue(distance),
+        message: isDataError
+          ? `${distance.dancerName}'s transition distance is longer than the stage diagonal. Check the saved positions.`
+          : formatSprintIssue(distance),
       });
     });
 
@@ -752,46 +928,64 @@ function validateAIEditResponse(response) {
   if (
     !isRecord(response) ||
     Object.keys(response).length !== 2 ||
-    !Object.prototype.hasOwnProperty.call(response, "positions") ||
+    !Object.prototype.hasOwnProperty.call(response, "ops") ||
     !Object.prototype.hasOwnProperty.call(response, "explanation") ||
-    !isRecord(response.positions)
+    !Array.isArray(response.ops)
   ) {
-    throw new Error("The AI response must contain only positions and explanation.");
+    throw new Error(AI_FORMAT_ERROR);
   }
-  if (typeof response.explanation !== "string" || !response.explanation.trim()) {
-    throw new Error("The AI response did not include an explanation.");
+  if (typeof response.explanation !== "string") {
+    throw new Error(AI_FORMAT_ERROR);
   }
 
-  const formation = stageBlockingState.formations[selectedFormationIndex];
-  const dancerIds = new Set(stageBlockingState.dancers.map((dancer) => dancer.id));
-  const positions = {};
-  Object.entries(response.positions).forEach(([dancerId, position]) => {
-    if (!dancerIds.has(dancerId)) return;
-    if (
-      !isRecord(position) ||
-      typeof position.x !== "number" ||
-      !Number.isFinite(position.x) ||
-      typeof position.y !== "number" ||
-      !Number.isFinite(position.y)
-    ) {
-      throw new Error(`The AI returned an invalid position for ${dancerId}.`);
+  const dancerNames = new Set(stageBlockingState.dancers.map((dancer) => dancer.name));
+  const selectors = new Set([
+    "all",
+    "selected",
+    "front row",
+    "back row",
+    "left half",
+    "right half",
+    "inner ring",
+    "outer ring",
+  ]);
+  response.ops.forEach((operation) => {
+    if (!isRecord(operation) || typeof operation.op !== "string") {
+      throw new Error(AI_FORMAT_ERROR);
     }
-
-    const clampedPosition = clampToStage(position, stageBlockingState.stage);
-    const currentPosition = formation.positions[dancerId];
+    if (operation.op === "add_formation" || operation.op === "add_dancers") return;
+    let selector = null;
+    if (operation.op === "swap") {
+      if (
+        typeof operation.a !== "string" ||
+        typeof operation.b !== "string" ||
+        !dancerNames.has(operation.a) ||
+        !dancerNames.has(operation.b)
+      ) {
+        throw new Error(AI_FORMAT_ERROR);
+      }
+      return;
+    }
+    if ("dancers" in operation) selector = operation.dancers;
+    if (typeof selector === "string" && !selectors.has(selector)) {
+      throw new Error(AI_FORMAT_ERROR);
+    }
     if (
-      clampedPosition.x !== currentPosition.x ||
-      clampedPosition.y !== currentPosition.y
+      !Array.isArray(selector) &&
+      typeof selector !== "string"
     ) {
-      positions[dancerId] = clampedPosition;
+      throw new Error(AI_FORMAT_ERROR);
+    }
+    if (
+      Array.isArray(selector) &&
+      (selector.length === 0 ||
+        selector.some((name) => typeof name !== "string" || !dancerNames.has(name)))
+    ) {
+      throw new Error(AI_FORMAT_ERROR);
     }
   });
-  if (Object.keys(positions).length === 0) {
-    throw new Error("The AI returned no changed positions for known dancers.");
-  }
-
   return {
-    positions,
+    ops: response.ops,
     explanation: response.explanation.replace(/\s+/g, " ").trim(),
   };
 }
@@ -807,17 +1001,43 @@ function resetAIPreview() {
   geometryIssueListSignature = null;
 }
 
+async function reportAIAudit(audit) {
+  try {
+    const response = await fetch("/api/edit/audit", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(audit),
+    });
+    if (!response.ok) {
+      throw new Error(`AI edit audit logging failed (HTTP ${response.status}).`);
+    }
+  } catch (error) {
+    console.error("[AI edit audit logging failed]", error);
+  }
+}
+
 async function handleAIEditSubmit(event) {
   event.preventDefault();
   const instruction = aiEditInstruction.value.trim();
   if (!instruction || isEditingDisabled()) return;
 
+  const audit = {
+    ops: [],
+    selectorResolutions: [],
+    assertionFailure: null,
+  };
   isAIRequestPending = true;
   setAIStatus("Requesting a formation suggestion…");
   updateFormationControls();
   updateControls();
 
   try {
+    const layoutContext = FormationGeometry.layoutContext(
+      getCurrentFormation(),
+      stageBlockingState.dancers.map((dancer) => dancer.id),
+      stageBlockingState.stage,
+      stageBlockingState.settings,
+    );
     const response = await fetch("/api/edit", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
@@ -825,6 +1045,8 @@ async function handleAIEditSubmit(event) {
         state: stageBlockingState,
         formationIndex: selectedFormationIndex,
         instruction,
+        layoutContext,
+        selectedDancerIds: [...selectedDancerIds],
       }),
     });
     let responseData;
@@ -842,22 +1064,73 @@ async function handleAIEditSubmit(event) {
     }
 
     const proposal = validateAIEditResponse(responseData);
-    const proposedFormationIndex = selectedFormationIndex;
-    const proposedState = JSON.parse(JSON.stringify(stageBlockingState));
-    Object.assign(
-      proposedState.formations[proposedFormationIndex].positions,
-      proposal.positions,
+    audit.ops = proposal.ops;
+    if (proposal.ops.length === 0) {
+      await reportAIAudit(audit);
+      resetAIPreview();
+      refreshFormationIssueBadges();
+      setAIStatus(proposal.explanation);
+      return;
+    }
+
+    const operationResult = FormationGeometry.applyStructuredOperations(
+      stageBlockingState,
+      proposal.ops,
+      selectedFormationIndex,
+      [...selectedDancerIds],
+      {
+        ...stageBlockingState.settings,
+        defaultHoldSec: DEFAULT_FORMATION_HOLD_SEC,
+        defaultTransitionSec: DEFAULT_TRANSITION_SEC,
+        allowedColorIds: dancerColorIds,
+      },
     );
+    audit.selectorResolutions = operationResult.selectorResolutions;
+    const proposedState = operationResult.state;
+    const proposedFormationIndex = operationResult.formationIndex;
+    const proposedFormation = proposedState.formations[proposedFormationIndex];
+    const currentFormation = stageBlockingState.formations[selectedFormationIndex];
+    const positions = {};
+    proposedState.dancers.forEach((dancer) => {
+      const currentPosition = currentFormation?.positions[dancer.id];
+      const proposedPosition = proposedFormation.positions[dancer.id];
+      if (
+        !currentPosition ||
+        currentPosition.x !== proposedPosition.x ||
+        currentPosition.y !== proposedPosition.y
+      ) {
+        positions[dancer.id] = { ...proposedPosition };
+      }
+    });
+    if (JSON.stringify(proposedState) === JSON.stringify(stageBlockingState)) {
+      await reportAIAudit(audit);
+      resetAIPreview();
+      refreshFormationIssueBadges();
+      const noChangeMessage = [...operationResult.reports, "No changes made."]
+        .filter(Boolean)
+        .join(" ");
+      setAIStatus(noChangeMessage);
+      return;
+    }
     const proposedIssues = collectGeometryIssues(proposedState);
 
-    previewPositions = proposal.positions;
+    previewPositions = positions;
     previewFormationIndex = proposedFormationIndex;
     previewGeometryIssues = proposedIssues;
     previewState = proposedState;
-    previewExplanation = proposal.explanation;
+    previewExplanation = [
+      proposal.explanation,
+      ...operationResult.reports,
+    ]
+      .filter(Boolean)
+      .join(" ");
     aiPreviewExplanation.textContent = previewExplanation;
     aiPreviewPanel.hidden = false;
-    setAIStatus("Preview ready. Review the ghost dancers and geometry checks.");
+    setAIStatus(
+      stageBlockingState.settings.geometryChecksEnabled
+        ? "Preview ready. Review the ghost dancers and geometry checks."
+        : "Preview ready. Review the ghost dancers.",
+    );
     refreshFormationIssueBadges();
     geometryIssueListSignature = null;
     updateFormationControls();
@@ -865,12 +1138,23 @@ async function handleAIEditSubmit(event) {
     renderGeometryIssues();
     renderStage();
   } catch (error) {
+    if (Array.isArray(error?.selectorResolutions)) {
+      audit.selectorResolutions = error.selectorResolutions;
+    }
+    if (error?.name === "EditAssertionError") {
+      audit.assertionFailure = error.message;
+    }
+    await reportAIAudit(audit);
     resetAIPreview();
     refreshFormationIssueBadges();
     renderGeometryIssues();
     renderStage();
     setAIStatus(
-      error instanceof Error ? error.message : "Could not get an AI suggestion.",
+      error?.name === "EditAssertionError"
+        ? AI_ASSERTION_ERROR
+        : error instanceof Error
+          ? error.message
+          : "Could not get an AI suggestion.",
       true,
     );
   } finally {
@@ -883,17 +1167,25 @@ async function handleAIEditSubmit(event) {
 
 function acceptAIPreview() {
   if (previewPositions === null || previewFormationIndex === null) return;
-  const formation = stageBlockingState.formations[previewFormationIndex];
-  const previousPositions = {};
-  const acceptedPositions = {};
-  Object.entries(previewPositions).forEach(([dancerId, position]) => {
-    previousPositions[dancerId] = { ...formation.positions[dancerId] };
-    acceptedPositions[dancerId] = { ...position };
-    formation.positions[dancerId] = { ...position };
-  });
-  lastAcceptedEdit = { formation, previousPositions, acceptedPositions };
+  const previousState = JSON.parse(JSON.stringify(stageBlockingState));
+  const previousSelectedDancerIds = [...selectedDancerIds];
+  const acceptedState = JSON.parse(JSON.stringify(previewState));
+  const addedDancerIds = acceptedState.dancers
+    .filter((dancer) => !previousState.dancers.some((entry) => entry.id === dancer.id))
+    .map((dancer) => dancer.id);
+  FormationGeometry.replaceStateSnapshot(stageBlockingState, acceptedState);
+  lastAcceptedEdit = {
+    previousState,
+    acceptedState: null,
+    previousFormationIndex: selectedFormationIndex,
+    previousSelectedDancerIds,
+  };
   selectedFormationIndex = previewFormationIndex;
-  playbackTime = formation.startSec;
+  if (addedDancerIds.length > 0) {
+    selectedDancerIds = new Set(addedDancerIds);
+  }
+  updateSequenceNumbers();
+  playbackTime = stageBlockingState.formations[selectedFormationIndex].startSec;
   highlightedDancerIds.clear();
   highlightedIssueKind = null;
   resetAIPreview();
@@ -902,6 +1194,7 @@ function acceptAIPreview() {
   updateControls();
   refreshGeometryIssues();
   renderStage();
+  lastAcceptedEdit.acceptedState = JSON.parse(JSON.stringify(stageBlockingState));
   scheduleAutosave();
 }
 
@@ -918,39 +1211,38 @@ function rejectAIPreview() {
 
 function undoLastAcceptedAIEdit() {
   if (!lastAcceptedEdit || isAIRequestPending || previewPositions !== null) return;
-  const formationIndex = stageBlockingState.formations.indexOf(lastAcceptedEdit.formation);
-  if (formationIndex < 0) {
+  if (isPlaying) stopPlayback();
+  if (
+    !lastAcceptedEdit.acceptedState ||
+    JSON.stringify(stageBlockingState) !== JSON.stringify(lastAcceptedEdit.acceptedState)
+  ) {
     lastAcceptedEdit = null;
-    setAIStatus("The edited formation no longer exists; there is nothing to undo.", true);
+    setAIStatus("The performance changed after this AI edit; nothing was undone.", true);
     updateAIControls();
     return;
   }
-
-  if (isPlaying) stopPlayback();
-  let restoredCount = 0;
-  Object.entries(lastAcceptedEdit.previousPositions).forEach(([dancerId, position]) => {
-    const current = lastAcceptedEdit.formation.positions[dancerId];
-    const accepted = lastAcceptedEdit.acceptedPositions[dancerId];
-    if (
-      current &&
-      current.x === accepted.x &&
-      current.y === accepted.y &&
-      stageBlockingState.dancers.some((dancer) => dancer.id === dancerId)
-    ) {
-      lastAcceptedEdit.formation.positions[dancerId] = { ...position };
-      restoredCount += 1;
-    }
-  });
+  FormationGeometry.replaceStateSnapshot(
+    stageBlockingState,
+    lastAcceptedEdit.previousState,
+  );
+  selectedFormationIndex = Math.max(
+    0,
+    Math.min(
+      lastAcceptedEdit.previousFormationIndex,
+      stageBlockingState.formations.length - 1,
+    ),
+  );
+  selectedDancerIds = new Set(
+    lastAcceptedEdit.previousSelectedDancerIds.filter((dancerId) =>
+      stageBlockingState.dancers.some((dancer) => dancer.id === dancerId),
+    ),
+  );
   lastAcceptedEdit = null;
-  selectedFormationIndex = formationIndex;
-  playbackTime = stageBlockingState.formations[formationIndex].startSec;
+  updateSequenceNumbers();
+  playbackTime = stageBlockingState.formations[selectedFormationIndex].startSec;
   highlightedDancerIds.clear();
   highlightedIssueKind = null;
-  setAIStatus(
-    restoredCount > 0
-      ? "Undid the last accepted AI edit."
-      : "Its suggested positions have changed; nothing was undone.",
-  );
+  setAIStatus("Undid the last accepted AI edit.");
   updateFormationControls();
   updateControls();
   refreshGeometryIssues();
@@ -958,68 +1250,164 @@ function undoLastAcceptedAIEdit() {
   scheduleAutosave();
 }
 
-function updateTransitionSpeedSummary() {
-  const { dancers, formations, settings, stage } =
-    previewState === null ? stageBlockingState : previewState;
-  const from = formations[selectedFormationIndex];
-  const to = formations[selectedFormationIndex + 1];
-  if (!to) {
-    transitionSpeedSummary.textContent = "No next formation.";
-    transitionSpeedSummary.title = transitionSpeedSummary.textContent;
-    return;
-  }
-
-  const distances = sprintDistances([from, to], dancers, stage, settings.maxSpeedFtPerSec);
-  const longestMoveFt = Math.max(...distances.map((distance) => distance.distanceFt));
-  const minimumDurationSec = Math.max(
-    ...distances.map((distance) => distance.minimumDurationSec),
-  );
-  const impossible = distances.some((distance) => distance.impossible);
-  const longestSpeedFtPerSec = distances.reduce(
-    (longest, distance) =>
-      distance.requiredSpeedFtPerSec === null
-        ? longest
-        : Math.max(longest, distance.requiredSpeedFtPerSec),
-    0,
-  );
-
-  if (impossible) {
-    transitionSpeedSummary.textContent =
-      `No transition time; longest move ${formatGeometryNumber(longestMoveFt)} ft; min ${formatDuration(minimumDurationSec)}`;
-  } else {
-    transitionSpeedSummary.textContent =
-      `Longest ${formatGeometryNumber(longestSpeedFtPerSec)} ft/s; min ${formatDuration(minimumDurationSec)}`;
-  }
-  transitionSpeedSummary.title = transitionSpeedSummary.textContent;
-}
-
 function syncGeometrySettingsInputs() {
-  minSpacingInput.value = String(stageBlockingState.settings.minSpacingFt);
-  maxSpeedInput.value = String(stageBlockingState.settings.maxSpeedFtPerSec);
-  geometryWarningsToggle.checked = stageBlockingState.settings.showGeometryWarnings;
+  const settings = stageBlockingState.settings;
+  const stage = stageBlockingState.stage;
+  minSpacingInput.value = formatUnitInput(settings.minSpacingFt);
+  maxSpeedInput.value = formatUnitInput(settings.maxSpeedFtPerSec);
+  stageWidthInput.value = String(stage.widthFt);
+  stageDepthInput.value = String(stage.depthFt);
+  boxSizeInput.value = String(Number(settings.boxFt.toFixed(2)));
+  const stagePreset =
+    Object.entries(STAGE_PRESETS).find(
+      ([, dimensions]) =>
+        dimensions.widthFt === stage.widthFt && dimensions.depthFt === stage.depthFt,
+    )?.[0] ?? "custom";
+  stagePresetInputs.forEach((input) => {
+    input.checked = input.value === stagePreset;
+  });
+  customStageControls.hidden = stagePreset !== "custom";
+  const spacingPreset =
+    Object.entries(SPACING_PRESETS).find(([, value]) => value === settings.minSpacingFt)?.[0] ??
+    null;
+  spacingPresetInputs.forEach((input) => {
+    input.checked = input.value === spacingPreset;
+  });
+  spacingCustomStatus.hidden = spacingPreset !== null;
+  const pacePreset =
+    Object.entries(PACE_PRESETS).find(([, value]) => value === settings.maxSpeedFtPerSec)?.[0] ??
+    null;
+  pacePresetInputs.forEach((input) => {
+    input.checked = input.value === pacePreset;
+  });
+  paceCustomStatus.hidden = pacePreset !== null;
+  geometryUnitInputs.forEach((input) => {
+    input.checked = input.value === settings.unit;
+  });
+  boxSizeSetting.hidden = settings.unit !== "box";
+  minSpacingUnitLabel.textContent = settings.unit === "box" ? "boxes" : "ft";
+  maxSpeedUnitLabel.textContent = settings.unit === "box" ? "boxes/s" : "ft/s";
+  allFormationsToggle.checked = settings.showAllFormations;
+  geometryChecksToggle.setAttribute(
+    "aria-checked",
+    String(settings.geometryChecksEnabled),
+  );
+  geometryCheckOptions.hidden = !settings.geometryChecksEnabled;
+  unitCaption.hidden = settings.unit !== "box";
+  unitCaption.textContent =
+    settings.unit === "box"
+      ? `1 box = ${Number(settings.boxFt.toFixed(1))} ft`
+      : "";
+  const stageUnit = settings.unit === "box" ? "boxes" : "ft";
+  stageCanvas.setAttribute(
+    "aria-label",
+    `${formatGeometryNumber(getDisplayUnitValue(stageBlockingState.stage.widthFt))} by ${formatGeometryNumber(getDisplayUnitValue(stageBlockingState.stage.depthFt))} ${stageUnit} stage grid with draggable dancer dots snapped to grid intersections and side wings outside the left and right edges. Dancer names appear below each dot.`,
+  );
 }
 
-function handleGeometrySettingsChange() {
-  const minSpacingFt = Number(minSpacingInput.value);
-  const maxSpeedFtPerSec = Number(maxSpeedInput.value);
-  if (
-    !minSpacingInput.value.trim() ||
-    !Number.isFinite(minSpacingFt) ||
-    minSpacingFt < 0 ||
-    !maxSpeedInput.value.trim() ||
-    !Number.isFinite(maxSpeedFtPerSec) ||
-    maxSpeedFtPerSec < 0
-  ) {
-    setEditorError("Geometry thresholds must be finite nonnegative numbers.");
-    syncGeometrySettingsInputs();
-    return;
-  }
+function setGeometrySettingsError(message) {
+  geometrySettingsError.textContent = message;
+  geometrySettingsError.hidden = !message;
+}
 
-  stageBlockingState.settings.minSpacingFt = minSpacingFt;
-  stageBlockingState.settings.maxSpeedFtPerSec = maxSpeedFtPerSec;
+function parsePositiveInput(input, label) {
+  const value = Number(input.value);
+  if (!input.value.trim() || !Number.isFinite(value) || value <= 0) {
+    setGeometrySettingsError(`${label} must be a positive number.`);
+    return null;
+  }
+  return value;
+}
+
+function handleGeometrySettingsChange(event) {
+  const settings = stageBlockingState.settings;
+  if (event.target === stageWidthInput || event.target === stageDepthInput) {
+    const input = event.target;
+    const dimensionName = input === stageWidthInput ? "Stage width" : "Stage depth";
+    const minimum = input === stageWidthInput ? 2 : 3;
+    const dimension = parsePositiveInput(input, dimensionName);
+    if (dimension === null) return;
+    if (!Number.isInteger(dimension) || dimension < minimum) {
+      setGeometrySettingsError(`${dimensionName} must be a whole number of at least ${minimum} ft.`);
+      return;
+    }
+    if (input === stageWidthInput) stageBlockingState.stage.widthFt = dimension;
+    else stageBlockingState.stage.depthFt = dimension;
+  } else if (event.target === minSpacingInput) {
+    const minSpacingValue = parsePositiveInput(minSpacingInput, "Min closeness");
+    if (minSpacingValue === null) return;
+    settings.minSpacingFt =
+      settings.unit === "box"
+        ? GeometryUnits.boxesToFeet(minSpacingValue, settings.boxFt)
+        : minSpacingValue;
+  } else if (event.target === maxSpeedInput) {
+    const maxSpeedValue = parsePositiveInput(maxSpeedInput, "Max speed");
+    if (maxSpeedValue === null) return;
+    settings.maxSpeedFtPerSec =
+      settings.unit === "box"
+        ? GeometryUnits.boxesToFeet(maxSpeedValue, settings.boxFt)
+        : maxSpeedValue;
+  } else if (event.target === boxSizeInput) {
+    const boxFt = parsePositiveInput(boxSizeInput, "Box size");
+    if (boxFt === null) return;
+    if (boxFt < 1 || boxFt > 20) {
+      setGeometrySettingsError("Box size must be between 1 and 20 ft.");
+      return;
+    }
+    settings.boxFt = boxFt;
+  }
+  if (event.target === stageWidthInput || event.target === stageDepthInput) {
+    stageLayout = null;
+  }
+  synchronizeFormationPositions();
   highlightedDancerIds.clear();
   highlightedIssueKind = null;
-  setEditorError("");
+  setGeometrySettingsError("");
+  syncGeometrySettingsInputs();
+  refreshGeometryIssues();
+  renderStage();
+  scheduleAutosave();
+}
+
+function handlePresetChange(event) {
+  const input = event.target;
+  if (!input.checked) return;
+  if (input.name === "stage-preset") {
+    if (input.value === "custom") {
+      customStageControls.hidden = false;
+      stageWidthInput.value = String(stageBlockingState.stage.widthFt);
+      stageDepthInput.value = String(stageBlockingState.stage.depthFt);
+      return;
+    }
+    Object.assign(stageBlockingState.stage, STAGE_PRESETS[input.value]);
+    stageLayout = null;
+  } else if (input.name === "spacing-preset") {
+    stageBlockingState.settings.minSpacingFt = SPACING_PRESETS[input.value];
+  } else if (input.name === "pace-preset") {
+    stageBlockingState.settings.maxSpeedFtPerSec = PACE_PRESETS[input.value];
+  }
+  synchronizeFormationPositions();
+  highlightedDancerIds.clear();
+  highlightedIssueKind = null;
+  setGeometrySettingsError("");
+  syncGeometrySettingsInputs();
+  refreshGeometryIssues();
+  renderStage();
+  scheduleAutosave();
+}
+
+function handleGeometryUnitChange() {
+  if (!geometrySettingsError.hidden) {
+    geometryUnitInputs.forEach((input) => {
+      input.checked = input.value === stageBlockingState.settings.unit;
+    });
+    return;
+  }
+  stageBlockingState.settings.unit =
+    geometryUnitInputs.find((input) => input.checked).value;
+  setGeometrySettingsError("");
+  geometryIssueListSignature = null;
+  syncGeometrySettingsInputs();
   refreshGeometryIssues();
   renderStage();
   scheduleAutosave();
@@ -1036,6 +1424,7 @@ function focusGeometryIssue(issue) {
 }
 
 window.runGeometryTest = () => {
+  if (!stageBlockingState.settings.geometryChecksEnabled) return [];
   const dancers = [
     { id: "maya", name: "Maya" },
     { id: "jo", name: "Jo" },
@@ -1062,7 +1451,7 @@ window.runGeometryTest = () => {
     },
   ];
   const spacingIssues = minSpacingViolations(formations[0], dancers, stage, 3).map(
-    (issue) => `${issue.formationName}: ${issue.dancerNames.join(" and ")} are ${issue.distanceFt.toFixed(1)} ft apart`,
+    (issue) => `${issue.formationName}: ${issue.dancerNames.join(" and ")} are ${formatUnitQuantity(issue.distanceFt)} apart`,
   );
   const sprintIssues = sprintDistances(formations, dancers, stage, 6)
     .filter((distance) => distance.flagged)
@@ -1082,29 +1471,33 @@ window.runGeometryTest = () => {
 
 function startWorkspaceRename() {
   if (isEditingDisabled() || !workspaceNameInput.hidden) return;
-  workspaceNameInput.value = stageBlockingState.workspaceName;
+  workspaceNameInput.value = stageBlockingState.performanceName;
   workspaceTitle.hidden = true;
   workspaceNameInput.hidden = false;
+  editWorkspaceNameButton.hidden = true;
   workspaceNameInput.focus();
   workspaceNameInput.select();
 }
 
 function finishWorkspaceRename(commit) {
   if (workspaceNameInput.hidden) return;
-  const name = workspaceNameInput.value.trim();
   workspaceNameInput.hidden = true;
+  editWorkspaceNameButton.hidden = false;
   workspaceTitle.hidden = false;
 
-  if (commit && !name) {
-    setEditorError("Performance name cannot be empty.");
-    return;
-  }
   if (commit) {
-    stageBlockingState.workspaceName = name;
-    workspaceTitle.textContent = name;
+    const name = workspaceNameInput.value.trim().slice(0, 60) || DEFAULT_PERFORMANCE_NAME;
+    stageBlockingState.performanceName = name;
+    updatePerformanceTitle();
     setEditorError("");
     scheduleAutosave();
   }
+}
+
+function updatePerformanceTitle() {
+  const { performanceName } = stageBlockingState;
+  workspaceTitle.textContent = performanceName;
+  document.title = `${performanceName} · Blockr`;
 }
 
 function handleWorkspaceNameKeydown(event) {
@@ -1134,6 +1527,63 @@ function saveAutosave() {
   }
 }
 
+function initializeCollapsiblePanel(panel, storageKey) {
+  try {
+    const savedState = window.localStorage.getItem(storageKey);
+    if (savedState === "open" || savedState === "closed") {
+      panel.open = savedState === "open";
+    }
+  } catch {
+    // Panel preferences are optional when browser storage is unavailable.
+  }
+
+  const summary = panel.querySelector(":scope > summary");
+  const content = panel.querySelector(":scope > .panel-content");
+  summary.addEventListener("click", (event) => {
+    event.preventDefault();
+    if (panel.dataset.animating === "true") return;
+    const nextOpen = !panel.open;
+    const persist = () => {
+      try {
+        window.localStorage.setItem(storageKey, nextOpen ? "open" : "closed");
+      } catch {
+        // Panel preferences are optional when browser storage is unavailable.
+      }
+    };
+    if (reducedMotionQuery.matches) {
+      panel.open = nextOpen;
+      persist();
+      return;
+    }
+
+    panel.dataset.animating = "true";
+    content.style.height = `${content.scrollHeight}px`;
+    content.style.opacity = nextOpen ? "0" : "1";
+    content.getBoundingClientRect();
+    if (nextOpen) panel.open = true;
+    window.requestAnimationFrame(() => {
+      content.style.height = nextOpen ? `${content.scrollHeight}px` : "0px";
+      content.style.opacity = nextOpen ? "1" : "0";
+    });
+
+    let finished = false;
+    const finish = (event) => {
+      if (event && event.propertyName !== "height") return;
+      if (finished) return;
+      finished = true;
+      window.clearTimeout(timeoutId);
+      content.removeEventListener("transitionend", finish);
+      if (!nextOpen) panel.open = false;
+      content.style.removeProperty("height");
+      content.style.removeProperty("opacity");
+      panel.dataset.animating = "false";
+      persist();
+    };
+    const timeoutId = window.setTimeout(() => finish(), 250);
+    content.addEventListener("transitionend", finish);
+  });
+}
+
 function restoreAutosave() {
   try {
     const serialized = window.localStorage.getItem(AUTOSAVE_KEY);
@@ -1145,13 +1595,15 @@ function restoreAutosave() {
     }
     const loadedState = validateLoadedState(saved.state);
     Object.assign(stageBlockingState, loadedState);
+    stageLayout = null;
+    synchronizeFormationPositions();
     selectedFormationIndex =
       Number.isInteger(saved.selectedFormationIndex) &&
       saved.selectedFormationIndex >= 0 &&
       saved.selectedFormationIndex < stageBlockingState.formations.length
         ? saved.selectedFormationIndex
         : 0;
-    selectedDancerId = null;
+    selectedDancerIds.clear();
     playbackTime = getCurrentFormation().startSec;
     updateSequenceNumbers();
     return "restored";
@@ -1204,15 +1656,17 @@ function renderFormationStrip() {
       chip.append(selectButton);
     }
 
-    const activeIssues =
-      previewPositions === null ? geometryIssues : previewGeometryIssues;
-    const issueCount = stageBlockingState.settings.showGeometryWarnings
-      ? activeIssues.filter(
-          (issue) =>
-            (issue.kind === "spacing" && issue.formationIndex === index) ||
-            (issue.kind === "sprint" && issue.fromFormationIndex === index),
-        ).length
-      : 0;
+    const activeIssues = !stageBlockingState.settings.geometryChecksEnabled
+      ? []
+      : previewPositions === null
+        ? geometryIssues
+        : previewGeometryIssues;
+    const issueCount = activeIssues.filter(
+      (issue) =>
+        (issue.kind === "spacing" && issue.formationIndex === index) ||
+        ((issue.kind === "sprint" || issue.kind === "data") &&
+          issue.fromFormationIndex === index),
+    ).length;
     if (issueCount > 0) {
       const issueBadge = document.createElement("span");
       issueBadge.className = "formation-issue-count";
@@ -1274,12 +1728,15 @@ function updateTimelineControls() {
       : isPlaying
         ? "Playback preview — editing is paused."
     : isAtFormationStart()
-      ? "Select a formation to edit; click its name to rename; scrub to preview."
+        ? "Click a formation to edit. Double-click its name to rename."
       : "Preview only — select a formation to resume editing.";
   if (timelineHelp.textContent !== helpText) timelineHelp.textContent = helpText;
   playPauseButton.textContent = isPlaying ? "Pause" : "Play";
   playPauseButton.disabled =
-    formations.length < 2 || isAIRequestPending || previewPositions !== null;
+    formations.length < 2 ||
+    isGliding ||
+    isAIRequestPending ||
+    previewPositions !== null;
 }
 
 function updateFormationControls() {
@@ -1288,99 +1745,136 @@ function updateFormationControls() {
   loadJsonButton.disabled =
     isPlaying || isAIRequestPending || previewPositions !== null;
   formationHoldDuration.disabled = editingDisabled;
-  formationTransitionDuration.disabled = editingDisabled;
+  const hasNextFormation = selectedFormationIndex < stageBlockingState.formations.length - 1;
+  formationTransitionDuration.disabled = editingDisabled || !hasNextFormation;
+  formationTransitionDuration.placeholder = hasNextFormation ? "" : "LAST FORMATION";
   formationHoldDuration.value = String(getCurrentFormation().holdSec);
-  formationTransitionDuration.value = String(getCurrentFormation().transitionSec);
+  formationTransitionDuration.value = hasNextFormation
+    ? String(getCurrentFormation().transitionSec)
+    : "";
   renderFormationStrip();
   updateTimelineControls();
-  updateTransitionSpeedSummary();
   updateAIControls();
 }
 
 function selectFormation(index) {
   if (isPlaying || isAIRequestPending || !stageBlockingState.formations[index]) return;
   if (isRenamingFormation) finishFormationRename(true);
+  const fromPositions = getCurrentDisplayPositions(performance.now());
   highlightedDancerIds.clear();
   highlightedIssueKind = null;
   selectedFormationIndex = index;
   isRenamingFormation = false;
-  playbackTime = getCurrentFormation().startSec;
-  updateFormationControls();
-  updateControls();
-  refreshGeometryIssues();
-  renderStage();
-  scheduleAutosave();
-}
-
-function updateWorkspaceSummary() {
-  const { dancers, formations, stage } = stageBlockingState;
-  workspaceSummary.textContent =
-    `${dancers.length} dancers · ${formations.length} formations · ${stage.widthFt} × ${stage.depthFt} ft stage`;
+  startFormationGlide(fromPositions);
 }
 
 function updateControls() {
-  const selectedDancer = stageBlockingState.dancers.find(
-    (dancer) => dancer.id === selectedDancerId,
+  const selectedDancers = stageBlockingState.dancers.filter((dancer) =>
+    selectedDancerIds.has(dancer.id),
   );
   const editingDisabled = isEditingDisabled();
   newShowButton.disabled = isAIRequestPending;
   addDancerButton.disabled = editingDisabled || stageBlockingState.dancers.length >= 30;
   removeDancerButton.disabled =
-    editingDisabled || stageBlockingState.dancers.length <= 1;
-  renameDancerInput.disabled = editingDisabled || !selectedDancer;
-  renameDancerInput.value = selectedDancer ? selectedDancer.name : "";
+    editingDisabled ||
+    selectedDancers.length === 0 ||
+    selectedDancers.length >= stageBlockingState.dancers.length;
+  renameDancerInput.disabled = editingDisabled || selectedDancers.length !== 1;
+  renameDancerInput.value =
+    selectedDancers.length === 1 ? selectedDancers[0].name : "";
   colorPalette.querySelectorAll("button").forEach((button) => {
-    button.disabled = editingDisabled || !selectedDancer;
+    button.disabled = editingDisabled || selectedDancers.length === 0;
     button.setAttribute(
       "aria-pressed",
-      String(selectedDancer?.color === button.dataset.color),
+      String(
+        selectedDancers.length > 0 &&
+          selectedDancers.every((dancer) => dancer.color === button.dataset.color),
+      ),
     );
   });
 }
 
 function renderAIPreviewOverlay(displayPositions) {
-  if (previewPositions === null || previewFormationIndex !== selectedFormationIndex) return;
+  if (previewPositions === null || previewState === null) return;
   const { stageWidth, stageHeight, left, top } = stageLayout;
-  const proposedPositions = { ...displayPositions, ...previewPositions };
-  const warningsEnabled = stageBlockingState.settings.showGeometryWarnings;
-  const selectedIssues = warningsEnabled
+  const proposedFormation = previewState.formations[previewFormationIndex];
+  if (!proposedFormation) return;
+  const isNewFormation =
+    previewState.formations.length > stageBlockingState.formations.length;
+  const proposedPositions = proposedFormation.positions;
+  const selectedIssues = stageBlockingState.settings.geometryChecksEnabled
     ? previewGeometryIssues.filter(
         (issue) =>
-          (issue.kind === "spacing" && issue.formationIndex === selectedFormationIndex) ||
-          (issue.kind === "sprint" && issue.fromFormationIndex === selectedFormationIndex),
+          (issue.kind === "spacing" && issue.formationIndex === previewFormationIndex) ||
+          ((issue.kind === "sprint" || issue.kind === "data") &&
+            issue.fromFormationIndex === previewFormationIndex),
       )
     : [];
   const spacingDancerIds = new Set();
   const sprintDancerIds = new Set();
 
-  Object.entries(previewPositions).forEach(([dancerId, position]) => {
-    const oldPosition = displayPositions[dancerId];
-    if (!oldPosition) return;
-    const startX = left + oldPosition.x * stageWidth;
-    const startY = top + oldPosition.y * stageHeight;
-    const endX = left + position.x * stageWidth;
-    const endY = top + position.y * stageHeight;
-    const angle = Math.atan2(endY - startY, endX - startX);
+  const dancersById = new Map(
+    stageBlockingState.dancers.map((dancer) => [dancer.id, dancer]),
+  );
+  previewState.dancers.forEach((dancer) => {
+    const position = proposedPositions[dancer.id];
+    if (!position) return;
+    const previousDancer = dancersById.get(dancer.id);
+    const oldPosition = displayPositions[dancer.id];
+    const moved =
+      !oldPosition ||
+      oldPosition.x !== position.x ||
+      oldPosition.y !== position.y;
+    const recolored = previousDancer && previousDancer.color !== dancer.color;
+    if (!isNewFormation && previousDancer && !moved && !recolored) return;
+
+    if (oldPosition && moved) {
+      const startX = left + oldPosition.x * stageWidth;
+      const startY = top + oldPosition.y * stageHeight;
+      const endX = left + position.x * stageWidth;
+      const endY = top + position.y * stageHeight;
+      const angle = Math.atan2(endY - startY, endX - startX);
+      stageContext.strokeStyle = stagePalette.crosshair;
+      stageContext.lineWidth = 2;
+      stageContext.setLineDash([6, 4]);
+      stageContext.beginPath();
+      stageContext.moveTo(startX, startY);
+      stageContext.lineTo(endX, endY);
+      stageContext.stroke();
+      stageContext.setLineDash([]);
+      stageContext.beginPath();
+      stageContext.moveTo(endX, endY);
+      stageContext.lineTo(
+        endX - 9 * Math.cos(angle - Math.PI / 6),
+        endY - 9 * Math.sin(angle - Math.PI / 6),
+      );
+      stageContext.moveTo(endX, endY);
+      stageContext.lineTo(
+        endX - 9 * Math.cos(angle + Math.PI / 6),
+        endY - 9 * Math.sin(angle + Math.PI / 6),
+      );
+      stageContext.stroke();
+    }
+
+    const centerX = left + position.x * stageWidth;
+    const centerY = top + position.y * stageHeight;
+    const radius = getDancerDotRadius();
+    stageContext.globalAlpha = 0.45;
+    stageContext.fillStyle = dancerColorValues.get(dancer.color);
+    stageContext.beginPath();
+    stageContext.arc(centerX, centerY, radius, 0, Math.PI * 2);
+    stageContext.fill();
+    stageContext.globalAlpha = 1;
     stageContext.strokeStyle = stagePalette.crosshair;
     stageContext.lineWidth = 2;
-    stageContext.setLineDash([6, 4]);
     stageContext.beginPath();
-    stageContext.moveTo(startX, startY);
-    stageContext.lineTo(endX, endY);
+    stageContext.arc(centerX, centerY, radius + 3, 0, Math.PI * 2);
     stageContext.stroke();
-    stageContext.setLineDash([]);
-    stageContext.beginPath();
-    stageContext.moveTo(endX, endY);
-    stageContext.lineTo(
-      endX - 9 * Math.cos(angle - Math.PI / 6),
-      endY - 9 * Math.sin(angle - Math.PI / 6),
-    );
-    stageContext.moveTo(endX, endY);
-    stageContext.lineTo(
-      endX - 9 * Math.cos(angle + Math.PI / 6),
-      endY - 9 * Math.sin(angle + Math.PI / 6),
-    );
-    stageContext.stroke();
+    stageContext.fillStyle = stagePalette.label;
+    stageContext.font = stagePalette.dancerFont;
+    stageContext.textAlign = "center";
+    stageContext.textBaseline = "top";
+    stageContext.fillText(dancer.name, centerX, centerY + radius + 2);
   });
 
   selectedIssues
@@ -1406,31 +1900,6 @@ function renderAIPreviewOverlay(displayPositions) {
       issue.dancerIds.forEach((dancerId) => sprintDancerIds.add(dancerId)),
     );
 
-  stageBlockingState.dancers.forEach((dancer) => {
-    const position = previewPositions[dancer.id];
-    if (!position) return;
-    const centerX = left + position.x * stageWidth;
-    const centerY = top + position.y * stageHeight;
-    const radius = getDancerDotRadius();
-    stageContext.globalAlpha = 0.4;
-    stageContext.fillStyle = dancerColorValues.get(dancer.color);
-    stageContext.beginPath();
-    stageContext.arc(centerX, centerY, radius, 0, Math.PI * 2);
-    stageContext.fill();
-    stageContext.globalAlpha = 1;
-    stageContext.strokeStyle = stagePalette.crosshair;
-    stageContext.lineWidth = 2;
-    stageContext.beginPath();
-    stageContext.arc(centerX, centerY, radius + 3, 0, Math.PI * 2);
-    stageContext.stroke();
-
-    stageContext.fillStyle = stagePalette.label;
-    stageContext.font = "600 10px -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif";
-    stageContext.textAlign = "center";
-    stageContext.textBaseline = "top";
-    stageContext.fillText(dancer.name, centerX, centerY + radius + 2);
-  });
-
   const flaggedIds = new Set([...spacingDancerIds, ...sprintDancerIds]);
   flaggedIds.forEach((dancerId) => {
     const position = proposedPositions[dancerId];
@@ -1452,7 +1921,7 @@ function renderAIPreviewOverlay(displayPositions) {
       stageContext.arc(centerX, centerY, radius + 9, 0, Math.PI * 2);
       stageContext.stroke();
     }
-    if (warningsEnabled && highlightedDancerIds.has(dancerId)) {
+    if (highlightedDancerIds.has(dancerId)) {
       stageContext.strokeStyle =
         highlightedIssueKind === "spacing" ? stagePalette.spacingFlag : stagePalette.sprintFlag;
       stageContext.lineWidth = 3;
@@ -1473,9 +1942,17 @@ function renderStage() {
 
   stageLayout = getStageLayout(width, height);
   synchronizeFormationPositions();
-  const { stageWidth, stageHeight, left, top, groupTop, labelGap } = stageLayout;
+  const { stageWidth, stageHeight, wingWidth, left, top, groupTop, labelGap } = stageLayout;
   const stageWidthFt = stageBlockingState.stage.widthFt;
   const stageDepthFt = stageBlockingState.stage.depthFt;
+
+  stageContext.fillStyle = stagePalette.gridFine;
+  stageContext.fillRect(left - wingWidth, top, wingWidth, stageHeight);
+  stageContext.fillRect(left + stageWidth, top, wingWidth, stageHeight);
+  stageContext.strokeStyle = stagePalette.border;
+  stageContext.lineWidth = 1;
+  stageContext.strokeRect(left - wingWidth, top, wingWidth, stageHeight);
+  stageContext.strokeRect(left + stageWidth, top, wingWidth, stageHeight);
 
   stageContext.fillStyle = stagePalette.stage;
   stageContext.fillRect(left, top, stageWidth, stageHeight);
@@ -1483,14 +1960,18 @@ function renderStage() {
   stageContext.strokeStyle = stagePalette.gridFine;
   stageContext.lineWidth = 1;
   stageContext.beginPath();
-  for (let column = 1; column < stageWidthFt; column += 1) {
-    if (column % 5 === 0) continue;
+  const boxFt = stageBlockingState.settings.boxFt;
+  const fineGridFt = boxFt === 5 ? 1 : boxFt / 5;
+  const isBoxLine = (distanceFt) =>
+    Math.abs(distanceFt / boxFt - Math.round(distanceFt / boxFt)) < 1e-8;
+  for (let column = fineGridFt; column < stageWidthFt; column += fineGridFt) {
+    if (isBoxLine(column)) continue;
     const x = left + (stageWidth * column) / stageWidthFt;
     stageContext.moveTo(x, top);
     stageContext.lineTo(x, top + stageHeight);
   }
-  for (let row = 1; row < stageDepthFt; row += 1) {
-    if (row % 5 === 0) continue;
+  for (let row = fineGridFt; row < stageDepthFt; row += fineGridFt) {
+    if (isBoxLine(row)) continue;
     const y = top + (stageHeight * row) / stageDepthFt;
     stageContext.moveTo(left, y);
     stageContext.lineTo(left + stageWidth, y);
@@ -1500,12 +1981,12 @@ function renderStage() {
   stageContext.strokeStyle = stagePalette.gridMajor;
   stageContext.lineWidth = 1;
   stageContext.beginPath();
-  for (let column = 5; column < stageWidthFt; column += 5) {
+  for (let column = boxFt; column < stageWidthFt; column += boxFt) {
     const x = left + (stageWidth * column) / stageWidthFt;
     stageContext.moveTo(x, top);
     stageContext.lineTo(x, top + stageHeight);
   }
-  for (let row = 5; row < stageDepthFt; row += 5) {
+  for (let row = boxFt; row < stageDepthFt; row += boxFt) {
     const y = top + (stageHeight * row) / stageDepthFt;
     stageContext.moveTo(left, y);
     stageContext.lineTo(left + stageWidth, y);
@@ -1531,23 +2012,46 @@ function renderStage() {
   stageContext.strokeStyle = stagePalette.border;
   stageContext.lineWidth = 2;
   stageContext.strokeRect(left, top, stageWidth, stageHeight);
+  const bracketLength = stagePalette.bracketLength;
+  stageContext.strokeStyle = stagePalette.accent;
+  stageContext.lineWidth = stagePalette.frameLineWidth;
+  stageContext.shadowColor = stagePalette.stageGlow;
+  stageContext.shadowBlur = stagePalette.dancerGlowBlur;
+  stageContext.beginPath();
+  stageContext.moveTo(left, top + bracketLength);
+  stageContext.lineTo(left, top);
+  stageContext.lineTo(left + bracketLength, top);
+  stageContext.moveTo(left + stageWidth - bracketLength, top);
+  stageContext.lineTo(left + stageWidth, top);
+  stageContext.lineTo(left + stageWidth, top + bracketLength);
+  stageContext.moveTo(left, top + stageHeight - bracketLength);
+  stageContext.lineTo(left, top + stageHeight);
+  stageContext.lineTo(left + bracketLength, top + stageHeight);
+  stageContext.moveTo(left + stageWidth - bracketLength, top + stageHeight);
+  stageContext.lineTo(left + stageWidth, top + stageHeight);
+  stageContext.lineTo(left + stageWidth, top + stageHeight - bracketLength);
+  stageContext.stroke();
+  stageContext.shadowBlur = 0;
+  stageContext.shadowColor = stagePalette.shadowOff;
 
   stageContext.fillStyle = stagePalette.label;
-  stageContext.font = "700 12px -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif";
+  stageContext.font = stagePalette.directionFont;
   stageContext.textAlign = "center";
   stageContext.textBaseline = "top";
+  stageContext.fillText("WING", left - wingWidth / 2, top + 4);
+  stageContext.fillText("WING", left + stageWidth + wingWidth / 2, top + 4);
   stageContext.fillText("BACK / BACKSTAGE", width / 2, groupTop);
   stageContext.fillText("FRONT / AUDIENCE", width / 2, top + stageHeight + labelGap);
 
-  const displayPositions = getPositionsAtTime(playbackTime);
-  const warningsEnabled = stageBlockingState.settings.showGeometryWarnings;
+  const displayPositions = getCurrentDisplayPositions();
   const usePreviewMarkers =
     previewPositions !== null && previewFormationIndex === selectedFormationIndex;
-  const markerIssues = warningsEnabled
-    ? previewPositions === null
-      ? geometryIssues
-      : previewGeometryIssues
-    : [];
+  const markerIssues =
+    stageBlockingState.settings.geometryChecksEnabled
+      ? previewPositions === null
+        ? geometryIssues
+        : previewGeometryIssues
+      : [];
   const selectedSpacingIssues =
     usePreviewMarkers
       ? []
@@ -1588,9 +2092,14 @@ function renderStage() {
     const dotRadius = getDancerDotRadius();
 
     stageContext.fillStyle = dancerColorValues.get(dancer.color);
+    stageContext.shadowColor = stagePalette.dancerGlow;
+    stageContext.shadowBlur =
+      stagePalette.dancerGlow === "transparent" ? 0 : stagePalette.dancerGlowBlur;
     stageContext.beginPath();
     stageContext.arc(centerX, centerY, dotRadius, 0, Math.PI * 2);
     stageContext.fill();
+    stageContext.shadowBlur = 0;
+    stageContext.shadowColor = "transparent";
 
     if (spacingDancerIds.has(dancer.id)) {
       stageContext.strokeStyle = stagePalette.spacingFlag;
@@ -1608,7 +2117,7 @@ function renderStage() {
       stageContext.stroke();
     }
 
-    if (warningsEnabled && !usePreviewMarkers && highlightedDancerIds.has(dancer.id)) {
+    if (!usePreviewMarkers && highlightedDancerIds.has(dancer.id)) {
       stageContext.strokeStyle =
         highlightedIssueKind === "spacing" ? stagePalette.spacingFlag : stagePalette.sprintFlag;
       stageContext.lineWidth = 3;
@@ -1617,8 +2126,8 @@ function renderStage() {
       stageContext.stroke();
     }
 
-    if (dancer.id === selectedDancerId) {
-      stageContext.strokeStyle = stagePalette.crosshair;
+    if (selectedDancerIds.has(dancer.id)) {
+      stageContext.strokeStyle = stagePalette.selectionRing;
       stageContext.lineWidth = 2;
       stageContext.beginPath();
       stageContext.arc(centerX, centerY, dotRadius + 3, 0, Math.PI * 2);
@@ -1626,7 +2135,7 @@ function renderStage() {
     }
 
     stageContext.fillStyle = stagePalette.label;
-    stageContext.font = "600 10px -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif";
+    stageContext.font = stagePalette.dancerFont;
     stageContext.textAlign = "center";
     stageContext.textBaseline = "top";
     stageContext.fillText(dancer.name, centerX, centerY + dotRadius + 2);
@@ -1634,14 +2143,17 @@ function renderStage() {
   renderAIPreviewOverlay(displayPositions);
 }
 
+initializeCollapsiblePanel(dancerPanel, "blockr-panel-dancers");
+initializeCollapsiblePanel(aiChatPanel, "blockr-panel-ai-chat");
+initializeCollapsiblePanel(geometryPanel, "blockr-panel-geometry");
+
 stageBlockingState.dancers.forEach((dancer, index) => {
-  if (!dancerColorValues.has(dancer.color)) {
-    dancer.color = dancerColorVariables[index % dancerColorVariables.length];
-  }
+  dancer.color =
+    normalizeDancerColor(dancer.color) ??
+    dancerColorIds[index % dancerColorIds.length];
 });
 const autosaveResult = restoreAutosave();
-workspaceTitle.textContent = stageBlockingState.workspaceName;
-updateWorkspaceSummary();
+updatePerformanceTitle();
 updateFormationControls();
 updateControls();
 syncGeometrySettingsInputs();
@@ -1657,14 +2169,13 @@ function addDancer() {
   const dancer = {
     id: `d${String(nextDancerId).padStart(2, "0")}`,
     name: String(nextDancerNumber),
-    color: dancerColorVariables[0],
+    color: dancerColorIds[0],
   };
   nextDancerId += 1;
   nextDancerNumber += 1;
   stageBlockingState.dancers.push(dancer);
   synchronizeFormationPositions();
-  selectedDancerId = dancer.id;
-  updateWorkspaceSummary();
+  selectedDancerIds = new Set([dancer.id]);
   updateControls();
   refreshGeometryIssues();
   renderStage();
@@ -1672,19 +2183,31 @@ function addDancer() {
 }
 
 function removeDancer() {
-  if (isEditingDisabled() || stageBlockingState.dancers.length <= 1) return;
+  const dancersToRemove = stageBlockingState.dancers.filter((dancer) =>
+    selectedDancerIds.has(dancer.id),
+  );
+  if (
+    isEditingDisabled() ||
+    dancersToRemove.length === 0 ||
+    dancersToRemove.length >= stageBlockingState.dancers.length
+  ) {
+    return;
+  }
+  if (
+    dancersToRemove.length > 1 &&
+    !window.confirm(`Remove all ${dancersToRemove.length} selected dancers?`)
+  ) {
+    return;
+  }
 
   highlightedDancerIds.clear();
   highlightedIssueKind = null;
-  const selectedIndex = stageBlockingState.dancers.findIndex(
-    (dancer) => dancer.id === selectedDancerId,
+  const removedIds = new Set(dancersToRemove.map((dancer) => dancer.id));
+  stageBlockingState.dancers = stageBlockingState.dancers.filter(
+    (dancer) => !removedIds.has(dancer.id),
   );
-  const removeIndex = selectedIndex < 0 ? stageBlockingState.dancers.length - 1 : selectedIndex;
-  stageBlockingState.dancers.splice(removeIndex, 1);
+  selectedDancerIds.clear();
   synchronizeFormationPositions();
-  selectedDancerId =
-    stageBlockingState.dancers[Math.min(removeIndex, stageBlockingState.dancers.length - 1)].id;
-  updateWorkspaceSummary();
   updateControls();
   refreshGeometryIssues();
   renderStage();
@@ -1694,6 +2217,7 @@ function removeDancer() {
 function addFormation() {
   if (isEditingDisabled()) return;
 
+  const fromPositions = getCurrentDisplayPositions(performance.now());
   const lastFormation =
     stageBlockingState.formations[stageBlockingState.formations.length - 1];
   const formation = {
@@ -1712,15 +2236,9 @@ function addFormation() {
   stageBlockingState.formations.push(formation);
   updateFormationStartTimes();
   selectedFormationIndex = stageBlockingState.formations.length - 1;
-  playbackTime = formation.startSec;
   isRenamingFormation = false;
   setEditorError("");
-  updateWorkspaceSummary();
-  updateFormationControls();
-  updateControls();
-  refreshGeometryIssues();
-  renderStage();
-  scheduleAutosave();
+  startFormationGlide(fromPositions);
 }
 
 function startRenameFormation(index = selectedFormationIndex) {
@@ -1763,6 +2281,7 @@ function deleteFormation() {
   if (isEditingDisabled() || stageBlockingState.formations.length <= 1) return;
 
   if (isRenamingFormation) finishFormationRename(true);
+  const fromPositions = getCurrentDisplayPositions(performance.now());
   highlightedDancerIds.clear();
   highlightedIssueKind = null;
   isRenamingFormation = false;
@@ -1771,22 +2290,17 @@ function deleteFormation() {
     selectedFormationIndex,
     stageBlockingState.formations.length - 1,
   );
-  playbackTime = getCurrentFormation().startSec;
   setEditorError("");
-  updateWorkspaceSummary();
-  updateFormationControls();
-  updateControls();
-  refreshGeometryIssues();
-  renderStage();
-  scheduleAutosave();
+  startFormationGlide(fromPositions);
 }
 
 function handleRename() {
   if (isEditingDisabled()) return;
-  const dancer = stageBlockingState.dancers.find(
-    (item) => item.id === selectedDancerId,
+  const selectedDancers = stageBlockingState.dancers.filter((dancer) =>
+    selectedDancerIds.has(dancer.id),
   );
-  if (!dancer) return;
+  if (selectedDancers.length !== 1) return;
+  const [dancer] = selectedDancers;
 
   const name = renameDancerInput.value.trim();
   if (!name) {
@@ -1802,7 +2316,11 @@ function handleRename() {
 function updateFormationTiming() {
   if (isEditingDisabled()) return;
   const holdSec = Number(formationHoldDuration.value);
-  const transitionSec = Number(formationTransitionDuration.value);
+  const formation = getCurrentFormation();
+  const hasNextFormation = selectedFormationIndex < stageBlockingState.formations.length - 1;
+  const transitionSec = hasNextFormation
+    ? Number(formationTransitionDuration.value)
+    : formation.transitionSec;
   if (!Number.isFinite(holdSec) || holdSec < 0.1) {
     setEditorError("Formation stay duration must be at least 0.1 seconds.");
     updateFormationControls();
@@ -1814,7 +2332,6 @@ function updateFormationTiming() {
     return;
   }
 
-  const formation = getCurrentFormation();
   formation.holdSec = holdSec;
   formation.transitionSec = transitionSec;
   updateFormationStartTimes();
@@ -1839,11 +2356,34 @@ function stopPlayback() {
   if (animationFrameId !== null) cancelAnimationFrame(animationFrameId);
   animationFrameId = null;
   isPlaying = false;
+  isGliding = false;
+  glideStartPositions = null;
   updateFormationControls();
   updateControls();
 }
 
 function animatePlayback(timestamp) {
+  if (isGliding) {
+    const progress = Math.min(
+      1,
+      (timestamp - glideStartTimestamp) / FORMATION_GLIDE_DURATION_MS,
+    );
+    if (progress >= 1) {
+      isGliding = false;
+      glideStartPositions = null;
+      animationFrameId = null;
+      playbackTime = getCurrentFormation().startSec;
+      updateFormationControls();
+      updateControls();
+      refreshGeometryIssues();
+      renderStage();
+      scheduleAutosave();
+      return;
+    }
+    renderStage();
+    animationFrameId = requestAnimationFrame(animatePlayback);
+    return;
+  }
   if (!isPlaying) return;
 
   playbackTime = Math.min(
@@ -1865,7 +2405,7 @@ function animatePlayback(timestamp) {
 }
 
 function togglePlayback() {
-  if (isAIRequestPending || previewPositions !== null) return;
+  if (isGliding || isAIRequestPending || previewPositions !== null) return;
   if (isPlaying) {
     stopPlayback();
     refreshGeometryIssues();
@@ -1892,7 +2432,7 @@ function togglePlayback() {
 function handleTimelineInput() {
   if (isAIRequestPending || previewPositions !== null) return;
   const scrubTime = Number(timelineScrubber.value);
-  if (isPlaying) stopPlayback();
+  if (isPlaying || isGliding) stopPlayback();
   playbackTime = scrubTime;
   const formationIndex = findFormationAtTime(playbackTime);
   if (formationIndex >= 0) {
@@ -1905,21 +2445,22 @@ function handleTimelineInput() {
   scheduleAutosave();
 }
 
-dancerColorVariables.forEach((variableName, index) => {
+dancerColorIds.forEach((colorId, index) => {
   const swatch = document.createElement("button");
   swatch.type = "button";
   swatch.className = "color-swatch";
-  swatch.dataset.color = variableName;
-  swatch.style.backgroundColor = dancerColorValues.get(variableName);
-  const colorName = variableName.replace("--color-dancer-", "");
-  swatch.setAttribute("aria-label", `Dancer color ${colorName}`);
+  swatch.dataset.color = colorId;
+  swatch.style.setProperty("--swatch-color", dancerColorValues.get(colorId));
+  swatch.setAttribute("aria-label", `Dancer color ${colorId}`);
   swatch.addEventListener("click", () => {
     if (isEditingDisabled()) return;
-    const dancer = stageBlockingState.dancers.find(
-      (item) => item.id === selectedDancerId,
+    const selectedDancers = stageBlockingState.dancers.filter((dancer) =>
+      selectedDancerIds.has(dancer.id),
     );
-    if (!dancer) return;
-    dancer.color = variableName;
+    if (selectedDancers.length === 0) return;
+    selectedDancers.forEach((dancer) => {
+      dancer.color = colorId;
+    });
     updateControls();
     refreshGeometryIssues();
     renderStage();
@@ -1929,6 +2470,13 @@ dancerColorVariables.forEach((variableName, index) => {
 });
 updateControls();
 
+themeToggleButton.addEventListener("click", () => {
+  const theme = document.documentElement.dataset.theme === "dark" ? "light" : "dark";
+  applyTheme(theme);
+  saveThemePreference(theme);
+  renderStage();
+});
+
 addDancerButton.addEventListener("click", addDancer);
 removeDancerButton.addEventListener("click", removeDancer);
 renameDancerInput.addEventListener("change", handleRename);
@@ -1937,18 +2485,38 @@ playPauseButton.addEventListener("click", togglePlayback);
 timelineScrubber.addEventListener("input", handleTimelineInput);
 formationHoldDuration.addEventListener("change", updateFormationTiming);
 formationTransitionDuration.addEventListener("change", updateFormationTiming);
+stagePresetInputs.forEach((input) =>
+  input.addEventListener("change", handlePresetChange),
+);
+spacingPresetInputs.forEach((input) =>
+  input.addEventListener("change", handlePresetChange),
+);
+pacePresetInputs.forEach((input) =>
+  input.addEventListener("change", handlePresetChange),
+);
+stageWidthInput.addEventListener("change", handleGeometrySettingsChange);
+stageDepthInput.addEventListener("change", handleGeometrySettingsChange);
 minSpacingInput.addEventListener("change", handleGeometrySettingsChange);
 maxSpeedInput.addEventListener("change", handleGeometrySettingsChange);
-geometryWarningsToggle.addEventListener("change", () => {
-  stageBlockingState.settings.showGeometryWarnings = geometryWarningsToggle.checked;
+boxSizeInput.addEventListener("change", handleGeometrySettingsChange);
+geometryUnitInputs.forEach((input) =>
+  input.addEventListener("change", handleGeometryUnitChange),
+);
+allFormationsToggle.addEventListener("change", () => {
+  stageBlockingState.settings.showAllFormations = allFormationsToggle.checked;
   geometryIssueListSignature = null;
+  renderGeometryIssues();
+  scheduleAutosave();
+});
+geometryChecksToggle.addEventListener("click", () => {
+  stageBlockingState.settings.geometryChecksEnabled =
+    !stageBlockingState.settings.geometryChecksEnabled;
+  geometryIssueListSignature = null;
+  geometryIssueBadgeSignature = null;
+  syncGeometrySettingsInputs();
   refreshGeometryIssues();
   renderStage();
   scheduleAutosave();
-});
-geometryShowAllToggle.addEventListener("change", () => {
-  showAllGeometryIssues = geometryShowAllToggle.checked;
-  renderGeometryIssues();
 });
 aiEditForm.addEventListener("submit", handleAIEditSubmit);
 aiEditInstruction.addEventListener("input", updateAIControls);
@@ -1960,6 +2528,7 @@ workspaceNameArea.addEventListener("dblclick", startWorkspaceRename);
 workspaceTitle.addEventListener("keydown", (event) => {
   if (event.key === "Enter") startWorkspaceRename();
 });
+editWorkspaceNameButton.addEventListener("click", startWorkspaceRename);
 workspaceNameInput.addEventListener("keydown", handleWorkspaceNameKeydown);
 workspaceNameInput.addEventListener("blur", () => finishWorkspaceRename(true));
 newShowButton.addEventListener("click", startNewShow);
@@ -1977,15 +2546,16 @@ function requireFiniteNumber(value, path, minimum = 0) {
 
 function validateLoadedState(data) {
   if (!isRecord(data)) throw new Error("The JSON root must be an object.");
-  let workspaceName = "Plan your formations";
-  if (Object.prototype.hasOwnProperty.call(data, "workspaceName")) {
-    if (typeof data.workspaceName !== "string" || !data.workspaceName.trim()) {
-      throw new Error("workspaceName must be a non-empty string.");
+  let performanceName = DEFAULT_PERFORMANCE_NAME;
+  if (Object.prototype.hasOwnProperty.call(data, "performanceName")) {
+    if (typeof data.performanceName !== "string") {
+      throw new Error("performanceName must be a string.");
     }
-    workspaceName = data.workspaceName.trim();
+    performanceName = data.performanceName.trim().slice(0, 60) || DEFAULT_PERFORMANCE_NAME;
   }
   if (!isRecord(data.stage)) throw new Error("stage must be an object.");
   if (!isRecord(data.settings)) throw new Error("settings must be an object.");
+  const unitSettings = GeometryUnits.normalizeSettings(data.settings);
 
   const { widthFt, depthFt } = data.stage;
   if (!Number.isInteger(widthFt) || widthFt < 2) {
@@ -2002,14 +2572,23 @@ function validateLoadedState(data) {
     ? data.settings.maxSpeedFtPerSec
     : DEFAULT_MAX_SPEED_FT_PER_SEC;
   requireFiniteNumber(maxSpeedFtPerSec, "settings.maxSpeedFtPerSec");
-  const showGeometryWarnings = Object.prototype.hasOwnProperty.call(
+  const showAllFormations = Object.prototype.hasOwnProperty.call(
     data.settings,
-    "showGeometryWarnings",
+    "showAllFormations",
   )
-    ? data.settings.showGeometryWarnings
+    ? data.settings.showAllFormations
+    : false;
+  if (typeof showAllFormations !== "boolean") {
+    throw new Error("settings.showAllFormations must be a boolean.");
+  }
+  const geometryChecksEnabled = Object.prototype.hasOwnProperty.call(
+    data.settings,
+    "geometryChecksEnabled",
+  )
+    ? data.settings.geometryChecksEnabled
     : true;
-  if (typeof showGeometryWarnings !== "boolean") {
-    throw new Error("settings.showGeometryWarnings must be a boolean.");
+  if (typeof geometryChecksEnabled !== "boolean") {
+    throw new Error("settings.geometryChecksEnabled must be a boolean.");
   }
   if (!Array.isArray(data.dancers) || data.dancers.length < 1 || data.dancers.length > 30) {
     throw new Error("dancers must contain between 1 and 30 entries.");
@@ -2029,10 +2608,11 @@ function validateLoadedState(data) {
     if (typeof dancer.name !== "string" || !dancer.name.trim()) {
       throw new Error(`dancers[${index}].name must be a non-empty string.`);
     }
-    if (!dancerColorVariables.includes(dancer.color)) {
+    const colorId = normalizeDancerColor(dancer.color);
+    if (!colorId) {
       throw new Error(`dancers[${index}].color is not one of the nine palette colors.`);
     }
-    return { id: dancer.id, name: dancer.name.trim(), color: dancer.color };
+    return { id: dancer.id, name: dancer.name.trim(), color: colorId };
   });
 
   let previousStartSec = -1;
@@ -2055,38 +2635,11 @@ function validateLoadedState(data) {
       : DEFAULT_TRANSITION_SEC;
     requireFiniteNumber(holdSec, `formations[${index}].holdSec`, 0.1);
     requireFiniteNumber(transitionSec, `formations[${index}].transitionSec`);
-    if (!isRecord(formation.positions)) {
-      throw new Error(`formations[${index}].positions must be an object.`);
-    }
-
-    const positionIds = Object.keys(formation.positions);
-    if (
-      positionIds.length !== dancerIds.size ||
-      dancers.some((dancer) => !Object.prototype.hasOwnProperty.call(formation.positions, dancer.id))
-    ) {
-      throw new Error(`formations[${index}] must have exactly one position for every dancer.`);
-    }
-
-    const positions = {};
-    dancers.forEach((dancer) => {
-      const position = formation.positions[dancer.id];
-      if (!isRecord(position)) {
-        throw new Error(`formations[${index}].positions.${dancer.id} must be an object.`);
-      }
-      ["x", "y"].forEach((axis) => {
-        if (
-          typeof position[axis] !== "number" ||
-          !Number.isFinite(position[axis]) ||
-          position[axis] < 0 ||
-          position[axis] > 1
-        ) {
-          throw new Error(
-            `formations[${index}].positions.${dancer.id}.${axis} must be between 0 and 1.`,
-          );
-        }
-      });
-      positions[dancer.id] = { x: position.x, y: position.y };
-    });
+    const positions = FormationGeometry.sanitizePositions(
+      isRecord(formation.positions) ? formation.positions : {},
+      dancers,
+      { widthFt, depthFt },
+    );
 
     const startSec = nextStartSec;
     nextStartSec += holdSec + transitionSec;
@@ -2100,12 +2653,14 @@ function validateLoadedState(data) {
   });
 
   return {
-    workspaceName,
+    performanceName,
     stage: { widthFt, depthFt },
     settings: {
       minSpacingFt: data.settings.minSpacingFt,
       maxSpeedFtPerSec,
-      showGeometryWarnings,
+      geometryChecksEnabled,
+      showAllFormations,
+      ...unitSettings,
     },
     dancers,
     formations,
@@ -2140,20 +2695,21 @@ function applyLoadedState(loadedState, formationIndex = 0) {
   lastAcceptedEdit = null;
   setAIStatus("");
   Object.assign(stageBlockingState, loadedState);
+  stageLayout = null;
+  synchronizeFormationPositions();
   selectedFormationIndex = Math.max(
     0,
     Math.min(formationIndex, stageBlockingState.formations.length - 1),
   );
-  selectedDancerId = null;
+  selectedDancerIds.clear();
   highlightedDancerIds.clear();
   highlightedIssueKind = null;
   playbackTime = getCurrentFormation().startSec;
   isRenamingFormation = false;
-  workspaceTitle.textContent = stageBlockingState.workspaceName;
+  updatePerformanceTitle();
   workspaceTitle.hidden = false;
   workspaceNameInput.hidden = true;
   updateSequenceNumbers();
-  updateWorkspaceSummary();
   updateFormationControls();
   updateControls();
   syncGeometrySettingsInputs();
@@ -2253,41 +2809,73 @@ stageCanvas.addEventListener("pointerdown", (event) => {
   const dancer = findDancerAt(point);
   highlightedDancerIds.clear();
   highlightedIssueKind = null;
-  selectedDancerId = dancer?.id ?? null;
+  if (!dancer) {
+    selectedDancerIds.clear();
+    updateControls();
+    renderStage();
+    return;
+  }
+  pointerWasSelected = selectedDancerIds.has(dancer.id);
+  if (!pointerWasSelected) selectedDancerIds.add(dancer.id);
+  pointerDancerId = dancer.id;
   activePointerId = event.pointerId;
-  const snappedPosition = dancer
-    ? snapNormalizedPosition(getCurrentFormation().positions[dancer.id])
-    : null;
-  dragOffset = dancer
-    ? {
-        x: point.x - (stageLayout.left + snappedPosition.x * stageLayout.stageWidth),
-        y: point.y - (stageLayout.top + snappedPosition.y * stageLayout.stageHeight),
-      }
-    : null;
+  dragStartPoint = point;
+  dragStartPositions = new Map(
+    [...selectedDancerIds].map((dancerId) => [
+      dancerId,
+      snapNormalizedPosition(getCurrentFormation().positions[dancerId]),
+    ]),
+  );
+  pointerDidDrag = false;
   stageCanvas.setPointerCapture(event.pointerId);
   updateControls();
   renderStage();
 });
 
 stageCanvas.addEventListener("pointermove", (event) => {
-  if (event.pointerId !== activePointerId || !selectedDancerId || !dragOffset) return;
-  const dancer = stageBlockingState.dancers.find(
-    (item) => item.id === selectedDancerId,
-  );
-  if (!dancer) return;
-
+  if (
+    event.pointerId !== activePointerId ||
+    !dragStartPoint ||
+    !dragStartPositions
+  ) {
+    return;
+  }
   const point = getCanvasPoint(event);
-  const center = getSnappedPoint(point.x - dragOffset.x, point.y - dragOffset.y);
-  const position = getCurrentFormation().positions[dancer.id];
-  const clampedPosition = clampToStage(
-    {
-      x: (center.x - stageLayout.left) / stageLayout.stageWidth,
-      y: (center.y - stageLayout.top) / stageLayout.stageHeight,
-    },
-    stageBlockingState.stage,
+  if (
+    !pointerDidDrag &&
+    Math.hypot(point.x - dragStartPoint.x, point.y - dragStartPoint.y) < 4
+  ) {
+    return;
+  }
+  pointerDidDrag = true;
+  const { widthFt, depthFt } = stageBlockingState.stage;
+  const requestedDxFt = Math.round(
+    ((point.x - dragStartPoint.x) / stageLayout.stageWidth) * widthFt,
   );
-  position.x = clampedPosition.x;
-  position.y = clampedPosition.y;
+  const requestedDyFt = Math.round(
+    ((point.y - dragStartPoint.y) / stageLayout.stageHeight) * depthFt,
+  );
+  const startPositions = [...dragStartPositions.values()];
+  const minXFt = Math.min(...startPositions.map((position) => position.x * widthFt));
+  const maxXFt = Math.max(...startPositions.map((position) => position.x * widthFt));
+  const minYFt = Math.min(...startPositions.map((position) => position.y * depthFt));
+  const maxYFt = Math.max(...startPositions.map((position) => position.y * depthFt));
+  const wingWidthFt = FormationGeometry.wingWidthFt;
+  const dxFt = Math.max(
+    -wingWidthFt - minXFt,
+    Math.min(widthFt + wingWidthFt - maxXFt, requestedDxFt),
+  );
+  const dyFt = Math.max(
+    1 - minYFt,
+    Math.min(getMaximumLabelRow() - maxYFt, requestedDyFt),
+  );
+  const formation = getCurrentFormation();
+  dragStartPositions.forEach((startPosition, dancerId) => {
+    formation.positions[dancerId] = {
+      x: (startPosition.x * widthFt + dxFt) / widthFt,
+      y: (startPosition.y * depthFt + dyFt) / depthFt,
+    };
+  });
   refreshGeometryIssues();
   renderStage();
   scheduleAutosave();
@@ -2295,13 +2883,37 @@ stageCanvas.addEventListener("pointermove", (event) => {
 
 function finishPointer(event) {
   if (event.pointerId !== activePointerId) return;
+  if (!pointerDidDrag && pointerWasSelected && pointerDancerId) {
+    selectedDancerIds.delete(pointerDancerId);
+  }
   activePointerId = null;
-  dragOffset = null;
+  dragStartPoint = null;
+  dragStartPositions = null;
+  pointerDancerId = null;
+  pointerWasSelected = false;
+  pointerDidDrag = false;
+  updateControls();
   refreshGeometryIssues();
+  renderStage();
   scheduleAutosave();
 }
 
 stageCanvas.addEventListener("pointerup", finishPointer);
 stageCanvas.addEventListener("pointercancel", finishPointer);
 stageCanvas.addEventListener("lostpointercapture", finishPointer);
+document.addEventListener("pointerdown", (event) => {
+  const target = event.target;
+  if (!(target instanceof Element)) return;
+  if (
+    target.closest(
+      "button, input, textarea, select, summary, label, a, .file-menu, .dancer-panel, .ai-chat-panel, .geometry-panel, .formation-tools, .formation-duration-controls, .stage-placeholder",
+    )
+  ) {
+    return;
+  }
+  if (selectedDancerIds.size === 0) return;
+  selectedDancerIds.clear();
+  updateControls();
+  renderStage();
+});
 window.addEventListener("resize", renderStage);

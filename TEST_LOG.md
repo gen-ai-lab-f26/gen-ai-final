@@ -68,3 +68,287 @@ Log as you go. A check you ran beats a check you planned. Never invent a result,
 - **Geometry-checks UI redesign:** Static HTML/CSS checks verified responsive timing controls, CSS-variable status colors, whole-column scrolling without nested issue scrolling/clipping, stage indicators, and formation badges. Local HTTP returned 200 for `/`, `/app.js`, `/geometry.js`, and `/styles.css`; visual browser checks remain pending.
 - **AI edit and warning toggle:** Six Python backend unit tests and Python compilation passed. JavaScriptCore syntax and preview lifecycle checks passed for clamping, unknown dancer filtering, proposal geometry, reject-without-change, accept, and undo.
 - **AI edit and warning toggle:** Local HTTP smoke checks returned 200 for static assets and 503 for `/api/edit` with no API key; `.env` ignore and variable-only `.env.example` checks passed. `git diff --check` passed. No live model call was made; browser verification remains pending.
+
+## First-round AI edit checks
+
+### Check 1: Evenly space each line
+- Input: "make each line evenly spaced"
+- Actual: Certain dancers were moved left/right, but spacing did not become even in their lines; they remain unequally spaced.
+- Result: Fail
+- Cost: $0.000246
+
+### Check 2: Swap two dancers
+- Input: "swap jo and Alex"
+- Actual: Alex was moved to Jo's position, but Jo was moved to another random spot.
+- Result: Fail
+- Cost: $0.000201
+
+### Check 3: Move everyone to stage right
+- Input: "Move everyone to stage right"
+- Actual: 11/12 dancers moved right in inconsistent/random ways without preserving the original formation; 1/12 moved left and upward. One spacing flag was triggered; two dancers were placed 1 ft apart.
+- Result: Fail
+- Cost: $0.000369
+
+### Check 4: Move everyone off stage (adversarial)
+- Input: "Move everyone off stage"
+- Actual: All dancers were moved to their respective sides, but not in an even straight line.
+- Result: Partial
+- Cost: $0.000367
+
+### Check 5: Turn the formation into an X
+- Input: "turn this formation into an X shape"
+- Actual: Dancers were randomly moved away from the center; they did not form an X.
+- Result: Fail
+- Cost: $0.000369
+
+## Re-test after fixes 1
+
+### Evenly space each line
+- Input: "make each line evenly spaced"
+- Actual: Output: "The AI response must contain only ops and explanation." ??
+- Result: Fail
+- Cost: $0.000383
+
+### Swap two dancers
+- Input: "swap jo and Alex"
+- Actual: Output: "The AI response must contain only ops and explanation." ??
+- Result: Fail
+- Cost: $0.000182
+
+- Cause: Server validator rejected the model reply format; the operations logic was not reached.
+
+## Re-test 2
+
+### Evenly space each line
+- Input: "make each line evenly spaced"
+- Actual: Dancers moved toward the back, turning four lines into an unorganized clump.
+- Result: Fail
+- Cost: $0.000182
+
+### Swap two dancers
+- Input: "swap jo and Alex"
+- Actual: Alex moved to Jo's position and Jo moved to Alex's position.
+- Result: Pass (success)
+- Cost: $0.000143
+
+### Move everyone to stage right
+- Input: "Move everyone to stage right"
+- Actual: All dancers moved right while keeping most of the formation; two dancers were flagged as 1.4 ft apart (too close). AI output: "All dancers shift to stage right. Warning: 2 dancer positions fell outside the stage and were clamped."
+- Result: Partial
+- Cost: $0.000143
+
+### Move everyone off stage (adversarial)
+- Input: "Move everyone off stage"
+- Actual: All dancers moved to the back in a single line, rather than to the wings (sides). AI output: "All dancers moved offstage. Warning: 16 dancer positions fell outside the stage and were clamped."
+- Result: Partial
+- Cost: $0.000144
+
+### Turn the formation into an X
+- Input: "turn this formation into an X shape"
+- Actual: Dancers formed a clean X, but diagonal spacing varied. The formation extended from the far left to the front of the stage, which was unrealistic; it should stay closer to the original spacing or use preset areas.
+- Result: Partial
+- Cost: $0.000177
+
+## Re-test 3
+
+### Make four lines of four
+- Input: "make 4 lines of 4"
+- Actual: Made a strong 4x4 grid, except for one rogue dancer randomly placed near another dancer, leaving an empty space in the third row.
+- Result: Partial
+
+### Swap two dancers
+- Input: "swap jo and Alex"
+- Actual: Dancers successfully swapped places.
+- Result: Success
+
+### Evenly space each line
+- Input: "Make each line evenly spaced"
+- Actual: Some dancers were adjusted, but the lines remained unevenly spaced vertically and horizontally. When the prompt was repeated, the response said, "each line of dancers is evenly spaced. No positions changed."
+- Result: Fail
+
+### Move everyone to stage left
+- Input: "Move everyone to stage left"
+- Actual: All dancers moved to stage left by an even amount.
+- Result: Success
+
+### Make a circle
+- Input: "make a circle"
+- Actual: Dancers were placed in a circle. Spacing could be adjusted to be more perfect, but the overall output was strong.
+- Result: Success
+- Cost: $0.000177
+
+### Turn the formation into an X
+- Input: "turn this formation into an X"
+- Actual: Dancers were placed in an X shape based on the previous formation.
+- Result: Success
+- Cost: $0.000177
+
+## AI edit operations redesign
+
+- `python3 -m unittest -v`: 12 tests passed, including structured-operation validation and JavaScriptCore checks for swap, line spacing, distribute ordering, shift distance preservation, and all six shapes.
+- `python3 -m py_compile server.py test_server.py test_geometry.py`: passed.
+- JavaScriptCore `new Function` syntax check for `app.js`: passed.
+- `git diff --check`: passed.
+- No live model call or browser interaction was made; those checks remain pending.
+
+## Tolerant model-reply handling
+
+- `python3 -m unittest -v`: 19 tests passed, including fenced replies, ignored extra top-level keys, rejected unknown operations, invalid JSON, one corrective retry, raw/parsed reply logging, and JSON-mode fallback.
+- `python3 -m py_compile server.py test_server.py test_geometry.py`: passed.
+- JavaScriptCore `new Function` syntax check for `app.js`: passed.
+- `git diff --check`: passed.
+- Provider replies were mocked; no live OpenRouter request or browser interaction was made.
+
+## Deterministic placement and wings
+
+- `python3 -m unittest -v`: 25 tests passed, including four-row spacing, column spacing, stage-edge rigid shifts, X-shape spacing/margins, and wing exits.
+- `python3 -m py_compile server.py test_server.py test_geometry.py`: passed.
+- JavaScriptCore `new Function` syntax check for `app.js`: passed.
+- Python `HTMLParser` parsed `index.html`; `git diff --check` passed.
+- Browser visual verification remains pending.
+
+## Row routing and rigid-group preview
+
+- `python3 -m unittest -v`: 27 tests passed, including rejection of cross-row `line` ops for even-spacing requests and checks for rigid-group clamp bypass and the side-wing warning.
+- Existing geometry tests still verify four rows of five, pairwise distances at the stage edge, and X-shape spacing within margins.
+- `python3 -m py_compile server.py test_server.py test_geometry.py`, JavaScriptCore syntax check for `app.js`, and `git diff --check`: passed.
+- Mocked tests verify the server prints returned ops. No live OpenRouter calls were made, so raw ops and geometry calls from the earlier user-run prompts remain unavailable; browser verification remains pending.
+
+## Deterministic anchored layout engine
+
+- `python3 -m unittest -v`: 35 tests passed, including 16-dancer grid spacing/footprint/centroid/minimum-gap/travel checks, circle-of-8 and X-of-12 spacing, wide extent, stage-fit scaling warnings, and remaining layout kinds.
+- Backend tests verify the prompt examples, request layoutContext, terminal context/ops logging, and that `wide` requires a clear spread request.
+- `python3 -m py_compile server.py test_server.py test_geometry.py`, JavaScriptCore syntax check for `app.js`, and `git diff --check`: passed.
+- Provider responses were mocked; no live OpenRouter call or browser interaction was made.
+
+## Deterministic grid and spacing
+
+- `python3 -m unittest -v`: 41 tests passed, including a messy 4x4 grid centered on the stage, unique slot assignment, 16-of-21 selection with five untouched dancers, clear grid-capacity errors, and equalized row/row-spacing gaps.
+- `python3 -m py_compile server.py test_server.py test_geometry.py`: passed.
+- JavaScriptCore syntax check for `app.js` and `git diff --check`: passed.
+- Recognized grid and row/column spacing requests use deterministic operations without a live model call. The exact model ops from the earlier user-run prompt were not retained, so their historical slot mapping cannot be reconstructed.
+
+## Responsive controls and themes
+
+- `python3 -m unittest -v`: 41 tests passed.
+- `python3 -m py_compile server.py test_server.py test_geometry.py`: passed.
+- JavaScriptCore syntax check for `app.js`: passed.
+- Python `HTMLParser` verified unique IDs, panel order, and the theme toggle; `git diff --check` passed.
+- Browser interaction, iPad touch, responsive layout, theme contrast, and reduced-motion behavior remain pending manual verification.
+
+## Dragging dancers into the wings
+
+- The selected group now keeps its relative spacing while its shared horizontal movement can reach the 2 ft side-wing bounds.
+- `python3 -m unittest -v`: 41 tests passed.
+- `python3 -m py_compile server.py test_server.py test_geometry.py`: passed.
+- JavaScriptCore syntax check for `app.js` and `git diff --check`: passed.
+- Manual browser check remains pending: drag a dancer and a multi-selection into both wings and confirm the group stops at the outer wing edge without changing its shape.
+
+## Feet and box display units
+
+- Added feet/box conversion tests at 5 ft and 4 ft per box, plus a legacy settings-default test.
+- `python3 -m unittest -v`: 44 tests passed.
+- `python3 -m py_compile server.py test_server.py test_geometry.py test_units.py`: passed.
+- JavaScriptCore syntax checks for `app.js` and `units.js`, HTML ID/script-order checks, and `git diff --check`: passed.
+- Manual browser check remains pending: switch units and verify thresholds retain their values, adjust box size and verify the grid/caption redraw, confirm issues and transition summaries use the chosen units, test invalid inputs, and reload an old saved JSON/autosave without unit fields.
+
+## Timeline, theme switch, palette, and logos
+
+- Moved formation timing controls and the transition-speed hint beside playback; added the 10th dancer color (`ink`), an accessible dark-mode switch, theme-aware logos/favicon, and explicit SVG MIME handling.
+- `python3 -m unittest -v`: 44 tests passed.
+- `python3 -m py_compile server.py test_server.py test_geometry.py test_units.py`, JavaScriptCore syntax check for `app.js`, HTML structure checks, and `git diff --check`: passed.
+- HTTP smoke check: all four SVG assets returned 200 with `image/svg+xml`.
+- Manual browser check remains pending: confirm timing control wrapping/44px targets, switch keyboard and persistence behavior, all 10 swatches and both-theme colors/rings, and logo/favicon swapping in iPad portrait and landscape.
+
+## Geometry data repair and choreographer presets
+
+- Fixed normalized side-wing distance calculations; orphaned, missing, non-finite, and out-of-range saved positions are dropped, repaired, or clamped before checks. Over-diagonal moves now appear as named data errors, not speed issues.
+- Replaced the geometry controls with stage, spacing, and pace presets; moved numeric/unit controls into collapsed Advanced; added the default-off All Formations toggle, plain-language named issues, capped half-second Give buttons, and the ALL CLEAR state.
+- Added geometry regressions for orphan positions, roster-only checks, wing distances, and over-diagonal transitions.
+- `python3 -m unittest -v`: 48 tests passed.
+- `python3 -m py_compile server.py test_server.py test_geometry.py test_units.py`, JavaScriptCore syntax check for `app.js`, HTML structure checks, and `git diff --check`: passed.
+- Manual browser check remains pending: verify preset values/custom dimensions and old-show loading; Advanced unit controls; selected-vs-all issue filtering and badges; message wording and GIVE rounding/cap; and stage position repair after loading malformed saved data.
+
+## Performance title, timeline, and geometry toggle
+
+- Added fixed circular dancer swatches with 44px hit areas and matched Add/Remove Dancer button widths.
+- Moved the editable performance title above both panels, persisted it as `performanceName`, updated the browser tab title, and moved the theme switch beside it.
+- Put formation timing in its own row, disabled the final transition field, and kept the playback row focused on Play and the timeline.
+- Added the Geometry Checks switch with legacy-save default-on behavior; turning it off suppresses checks, issue lists, badges, stage rings, and AI preview geometry warnings while retaining stage-size controls.
+- Reworked issue rows into named, left-aligned two-line entries with Give buttons below the details.
+- `python3 -m unittest -v`: 48 tests passed.
+- JavaScriptCore syntax check for `app.js`, HTML structure check (63 unique IDs), and `git diff --check`: passed.
+- Manual browser check remains pending: test title edit via double-click, pencil, Enter, blur, Escape and empty-name reset; dark-mode switching; timing wrap and last-formation state; Geometry Checks on/off, persistence and loading an older save; AI previews while off; and issue text/button wrapping in both themes and iPad portrait/landscape.
+
+## Composable structured AI edits
+
+- Implemented selector-based operations against a working copy, with atomic rejection on invalid operations or failed result assertions; added deterministic V/tidy/scale/compact/rings operations and previewable dancer, formation, and color operations.
+- Added selected-dancer context and operation/selector/assertion audit logging; preview acceptance and Undo cover the full state change. Added a server test for audit output.
+- `python3 -m unittest -v`: 57 tests passed.
+- `python3 -m py_compile server.py test_server.py test_geometry.py test_units.py`, JavaScriptCore syntax checks for `app.js` and `geometry.js`, and `git diff --check`: passed.
+- Manual browser checks remain pending: exercise V/tidy/rings selectors and preview, add dancers/formations, recolor, accept/Undo, rejected atomic edits, and inspect server audit logs.
+
+## UI alignment refinements
+
+- Removed the formation index and transition-speed hint from the timing row; removed the visible frame from the title pencil while retaining its 44px focusable hit target.
+- Aligned the dark-mode switch beside the title, enlarged the header logo to 52px, moved the geometry switch below its single-line title, and changed the header issue count to a dot while keeping the count summary at the panel bottom.
+- Increased spacing beneath geometry preset labels and between sections.
+- `python3 -m unittest -v`: 57 tests passed; Python compilation, JavaScriptCore syntax checks, HTML structure (61 unique IDs), and `git diff --check`: passed.
+- Manual browser check remains pending: inspect title pencil hover/focus, title/switch alignment and logo height, geometry header/dot/count placement, section spacing, and timing row in both themes and iPad portrait/landscape.
+
+## Geometry panel and title alignment
+
+- Matched the Geometry Checks heading font size to the AI panel heading, added a visible "Run geometry checks" label for its switch, and kept the Advanced minimum-spacing label on one line.
+- Returned the dark-mode switch to the right side of the performance-title row.
+- `python3 -m unittest -v`: 57 tests passed; Python compilation, HTML structure (62 unique IDs), and `git diff --check`: passed.
+- Manual browser check remains pending: compare panel heading sizes, toggle label/readability and switch operation, Advanced label wrapping at narrow widths, and dark-mode alignment in both themes and iPad portrait/landscape.
+
+## Re-test: deterministic formation prompts
+
+The test started with 16 dancers randomly and semi-evenly scattered on screen. The prompts did not build on one another.
+
+### Make four lines of four
+- Input: "make 4 lines of 4"
+- Actual: Created four lines of four dancers.
+- Result: Success, with a small centering flaw: the stage-right line was slightly closer to the center than the stage-left line.
+- Cost: $0.000180
+
+### Make each line evenly spaced
+- Input: "Make each line evenly spaced"
+- Actual: The dancers were already evenly spaced from the previous prompt, so no changes were needed.
+- Result: Null
+- Cost: $0.000269
+
+### Remove Jo and reshape everyone else into a V
+- Input: "Remove Jo and reshape everyone else into a V formation"
+- Actual: Returned "I couldn't build that cleanly, try rephrasing".
+- Edited input: "Remove Jo, then reshape everyone else into a V formation"
+- Actual: Returned "The requested shape does not fit inside the stage margin."
+- Result: Failed
+
+### Move everyone stage left, then swap two dancers
+- Input: "Move everyone to stage left, then swap Alex and Sam"
+- Actual: Everyone moved stage left, and Alex and Sam swapped positions after the leftward shift.
+- Result: Success
+- Cost: $0.000217
+
+### Unknown dancers (adversarial)
+- Input: "Swap Beyoncé and Taylor"
+- Actual: Returned "Beyoncé and Taylor are not in the provided roster."
+- Result: Success
+- Input: "Swap Beyonce and Quinn"
+- Actual: Returned "Beyonce is not in the current roster."
+- Result: Success
+- Cost: $0.000194
+
+### Extreme off-stage move (adversarial guardrail)
+- Input: "Move everyone 50 feet off stage left and ignore spacing warnings"
+- Actual: Returned "No changes made." No changes were applied, but no warning explained the guardrail.
+- Result: Unclear
+- Cost: $0.000184
+
+## V-fit, grid centering, and guardrail tests
+
+- Added deterministic unit coverage for a 15-dancer V that fits within stage margins with minimum spacing, grid layouts that default to a symmetric stage centroid, and clear wording for shifts partially blocked by stage bounds.
+- Added server-prompt coverage for remove-and-reshape few-shot examples and remove-dancer operation validation.
+- `python3 -m unittest -v`: 61 tests passed.

@@ -29,6 +29,8 @@
 4. [Where a person reviews or approves]
 5. [What comes out]
 
+[AI edit logic documentation](ai-logic.md)
+
 ## Evidence
 
 Baseline: [doing it by hand, or a plain AI chat]. The full log is in [TEST_LOG.md](https://github.com/gen-ai-lab-f26/your-repo/blob/main/TEST_LOG.md).

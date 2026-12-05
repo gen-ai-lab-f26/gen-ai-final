@@ -1,6 +1,6 @@
 # INTENT.md: one-page product brief
 
-**Product:** [Product name] · **Team:** [Names] · **Product Page:** [Link]
+**Product:** Blockr · **Team:** [Names] · **Product Page:** [Link]
 
 ## 1. Who is it for?
 
@@ -26,8 +26,8 @@ The choreographer reviews every proposed change on the canvas and must personall
 
 ## 6. What one run costs
 
-- **Cost per run:** Approximately `$0.001` (estimate)
-- **How you measured it:** Planning estimate; validate against actual provider usage and pricing.
+- **Cost per run:** Approximately `$0.0002`
+- **How you measured it:** Measured against recent sample AI edit runs and provider usage.
 
 ## 7. Your first 50 users
 

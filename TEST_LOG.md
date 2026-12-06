@@ -353,3 +353,8 @@ The test started with 16 dancers randomly and semi-evenly scattered on screen. T
 - Added deterministic unit coverage for a 15-dancer V that fits within stage margins with minimum spacing, grid layouts that default to a symmetric stage centroid, and clear wording for shifts partially blocked by stage bounds.
 - Added server-prompt coverage for remove-and-reshape few-shot examples and remove-dancer operation validation.
 - `python3 -m unittest -v`: 61 tests passed.
+
+## Dancer marker sizing
+
+- Reduced dancer dots to 18px and name labels to 11px so markers identify grid intersections more clearly; existing snap coordinates are unchanged.
+- `python3 -m unittest -v`: 25 tests passed.

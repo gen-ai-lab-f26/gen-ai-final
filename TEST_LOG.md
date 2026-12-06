@@ -69,6 +69,10 @@ Log as you go. A check you ran beats a check you planned. Never invent a result,
 - **AI edit and warning toggle:** Six Python backend unit tests and Python compilation passed. JavaScriptCore syntax and preview lifecycle checks passed for clamping, unknown dancer filtering, proposal geometry, reject-without-change, accept, and undo.
 - **AI edit and warning toggle:** Local HTTP smoke checks returned 200 for static assets and 503 for `/api/edit` with no API key; `.env` ignore and variable-only `.env.example` checks passed. `git diff --check` passed. No live model call was made; browser verification remains pending.
 - **Stage-loading crash fix:** `python3 -m unittest -v` passed (25 tests); JavaScriptCore parsed `app.js` and verified `getMaximumLabelRow()` and normalized snapping; local HTTP returned 200 for `/`, `/app.js`, `/geometry.js`, and `/styles.css`; `git diff --check` passed. Safari WebDriver could not start a session because Safari's “Allow remote automation” setting is disabled, so live stage/dancer/chip rendering, dragging, and AI-preview interaction remain unverified; no AI request was sent.
+- **Performance library:** `python3 -m unittest -v` passed (34 tests), including migration success/failure, blank state (0 dancers/1 formation), create, duplicate, delete, rename/current-selection, corrupt-record isolation, and storage-size rejection. JavaScriptCore parsed `app.js` and `performance-library.js`; `git diff --check`, duplicate-ID/CSS-variable checks, and local HTTP checks for `/`, `/app.js`, `/performance-library.js`, and `/styles.css` passed.
+- **Performance library browser walkthrough:** Not completed. Safari WebDriver rejected three session attempts, reporting that “Allow remote automation” is disabled. `safaridriver --enable` required macOS password authentication and was rejected. The requested create/switch/refresh/delete/import, editor workflows, dark/light modes, and AI Accept/Undo interactions remain unverified; no AI request was sent.
+- **UI polish:** `python3 -m unittest -v` passed (34 tests). Static checks verified the updated labels, uppercase button styling, body-font usage, brighter distinct light-mode dancer colors, removed expanded-card outline, and simplified geometry selection borders; HTML parsing and `git diff --check` passed.
+- **Geometry alert UI:** `python3 -m unittest -v` passed (36 tests), including formation grouping and dismissal-until-geometry-changes cases. JavaScriptCore syntax, static UI integration/color checks, unique HTML IDs, and `git diff --check` passed.
 
 ## First-round AI edit checks
 
@@ -358,3 +362,11 @@ The test started with 16 dancers randomly and semi-evenly scattered on screen. T
 
 - Reduced dancer dots to 18px and name labels to 11px so markers identify grid intersections more clearly; existing snap coordinates are unchanged.
 - `python3 -m unittest -v`: 25 tests passed.
+
+## Performance library interactions and labels
+
+- Changed the stage preset label to "Small"; double-clicking a performance card opens it, while double-clicking its name starts inline rename. Removed the Open and Rename buttons; Enter/Space keyboard actions remain available.
+- Moved the top-title rename gesture onto the title so double-clicking MY PERFORMANCES cannot trigger it; double-clicking the toggle now behaves as one toggle. Changed the library close control to an X in the panel corner.
+- `python3 -m unittest -v`: 36 tests passed.
+- JavaScriptCore syntax check for `app.js`, HTML parsing (70 unique IDs), and `git diff --check`: passed.
+- Follow-up CSS change: removed the close X button's border, background, and hover glow; `git diff --check` passed.

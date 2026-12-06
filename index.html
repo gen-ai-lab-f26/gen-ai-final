@@ -9,6 +9,8 @@
     <link rel="stylesheet" href="styles.css">
     <script src="geometry.js" defer></script>
     <script src="units.js" defer></script>
+    <script src="performance-library.js" defer></script>
+    <script src="geometry-issue-ui.js" defer></script>
     <script src="app.js" defer></script>
   </head>
   <body>
@@ -18,13 +20,16 @@
           <h1 class="app-brand"><a class="app-brand-link" href="#app-top"><img id="brand-logo" class="app-brand-logo" src="assets/blockr-logo-light.svg" alt="Blockr"></a></h1>
         </div>
         <p id="workspace-status" class="workspace-status" role="status">Loading workspace…</p>
+        <p id="performance-storage-warning" class="performance-storage-warning" role="status" hidden>
+          Storage is almost full. Download shows you want to keep and delete unused performances.
+        </p>
         <div class="header-actions">
           <details class="file-menu">
             <summary>File</summary>
             <div class="file-menu-items">
-              <button id="save-json" class="toolbar-button" type="button">Save JSON</button>
-              <button id="load-json" class="toolbar-button" type="button">Load JSON</button>
-              <button id="new-show" class="toolbar-button" type="button">New show</button>
+              <button id="save-json" class="toolbar-button" type="button">Download this show</button>
+              <button id="load-json" class="toolbar-button" type="button">Load a show file</button>
+              <button id="new-show" class="toolbar-button" type="button">New performance</button>
               <input id="load-json-file" type="file" accept=".json,application/json" hidden>
             </div>
           </details>
@@ -43,6 +48,13 @@
                   <path d="m13.5 7 3.5 3.5"></path>
                 </svg>
               </button>
+              <button
+                id="performance-library-toggle"
+                class="toolbar-button performance-library-toggle"
+                type="button"
+                aria-expanded="false"
+                aria-controls="performance-library-panel"
+              >MY PERFORMANCES</button>
             </div>
             <div class="theme-control">
               <button id="theme-toggle" class="theme-switch" type="button" role="switch" aria-checked="false" aria-label="Dark mode">
@@ -53,6 +65,20 @@
               <span class="theme-label">Dark mode</span>
             </div>
           </div>
+          <section id="performance-library-panel" class="performance-library-panel" aria-labelledby="performance-library-title" hidden>
+            <div class="performance-library-heading">
+              <h3 id="performance-library-title">My performances</h3>
+              <button id="performance-library-close" class="toolbar-button performance-library-close" type="button" aria-label="Close performances">X</button>
+            </div>
+            <div id="performance-library-list" class="performance-library-list" role="list"></div>
+            <div class="performance-library-create">
+              <label for="copy-current-roster">
+                <input id="copy-current-roster" type="checkbox">
+                Copy current roster
+              </label>
+              <button id="create-performance" class="toolbar-button" type="button">New performance</button>
+            </div>
+          </section>
           <div id="workspace-layout" class="workspace-layout">
             <div class="stage-column">
               <div class="stage-placeholder" role="group" aria-label="Interactive stage">
@@ -101,8 +127,8 @@
                   <div class="panel-content-inner">
                     <div class="dancer-toolbar" role="group" aria-label="Dancer controls">
                       <div class="roster-actions">
-                        <button id="add-dancer" class="toolbar-button" type="button">+ Add Dancer</button>
-                        <button id="remove-dancer" class="toolbar-button" type="button">- Remove Dancer</button>
+                        <button id="add-dancer" class="toolbar-button" type="button">Add</button>
+                        <button id="remove-dancer" class="toolbar-button" type="button">Remove</button>
                         <label class="rename-control" for="rename-dancer">
                           Selected dancer name
                           <input id="rename-dancer" type="text" maxlength="28" disabled>
@@ -118,7 +144,7 @@
               </details>
               <details class="ai-chat-panel collapsible-panel" data-panel="ai-chat" open>
                 <summary class="panel-summary" aria-controls="ai-chat-panel-content">
-                  <span id="ai-chat-title">AI formation edit</span>
+                  <span id="ai-chat-title">AI Helper</span>
                 </summary>
                 <div id="ai-chat-panel-content" class="panel-content">
                   <div class="panel-content-inner">
@@ -159,7 +185,7 @@
                       <fieldset class="geometry-preset-group geometry-preset-stage">
                         <legend>Stage</legend>
                         <div class="geometry-preset-options">
-                          <label><input type="radio" name="stage-preset" value="small">Small studio<small>24 × 18 ft</small></label>
+                          <label><input type="radio" name="stage-preset" value="small">Small<small>24 × 18 ft</small></label>
                           <label><input type="radio" name="stage-preset" value="standard" checked>Standard<small>40 × 30 ft</small></label>
                           <label><input type="radio" name="stage-preset" value="large">Large<small>60 × 40 ft</small></label>
                           <label><input type="radio" name="stage-preset" value="custom">Custom</label>

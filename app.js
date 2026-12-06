@@ -106,7 +106,6 @@ const dancerPanel = document.querySelector(".dancer-panel");
 const aiChatPanel = document.querySelector(".ai-chat-panel");
 const geometryPanel = document.querySelector(".geometry-panel");
 const geometryPanelBadge = document.querySelector("#geometry-panel-badge");
-const workspaceNameArea = document.querySelector("#workspace-name-area");
 const workspaceTitle = document.querySelector("#workspace-title");
 const workspaceNameInput = document.querySelector("#workspace-name-input");
 const editWorkspaceNameButton = document.querySelector("#edit-workspace-name");
@@ -161,6 +160,13 @@ const saveJsonButton = document.querySelector("#save-json");
 const loadJsonButton = document.querySelector("#load-json");
 const newShowButton = document.querySelector("#new-show");
 const loadJsonFile = document.querySelector("#load-json-file");
+const performanceLibraryToggle = document.querySelector("#performance-library-toggle");
+const performanceLibraryPanel = document.querySelector("#performance-library-panel");
+const performanceLibraryClose = document.querySelector("#performance-library-close");
+const performanceLibraryList = document.querySelector("#performance-library-list");
+const performanceStorageWarning = document.querySelector("#performance-storage-warning");
+const copyCurrentRoster = document.querySelector("#copy-current-roster");
+const createPerformanceButton = document.querySelector("#create-performance");
 const editorError = document.querySelector("#editor-error");
 const addDancerButton = document.querySelector("#add-dancer");
 const removeDancerButton = document.querySelector("#remove-dancer");
@@ -201,6 +207,7 @@ let highlightedIssueKind = null;
 let geometryIssues = [];
 let geometryIssueListSignature = null;
 let geometryIssueBadgeSignature = null;
+let dismissedSpacingIssueKeys = new Set();
 let previewPositions = null;
 let previewFormationIndex = null;
 let previewGeometryIssues = [];
@@ -233,7 +240,9 @@ let glideStartPositions = null;
 let glideStartTimestamp = 0;
 let reducedMotionQuery = window.matchMedia("(prefers-reduced-motion: reduce)");
 let autosaveTimer = null;
-const AUTOSAVE_KEY = "blockr-current-show-v1";
+let performanceLibraryIndex = null;
+let currentPerformanceId = null;
+let renamingPerformanceId = null;
 
 function getColorValue(variableName) {
   return getComputedStyle(document.documentElement)
@@ -266,7 +275,7 @@ function refreshThemeColors() {
     border: getColorValue("--color-stage-border"),
     label: getColorValue("--color-label-text"),
     spacingFlag: getColorValue("--color-error"),
-    sprintFlag: getColorValue("--color-dancer-orange"),
+    sprintFlag: getColorValue("--color-error"),
     dancerGlow: getColorValue("--color-dancer-glow"),
     stageGlow: getColorValue("--color-stage-glow"),
     shadowOff: getColorValue("--color-shadow-off"),
@@ -526,7 +535,16 @@ function renderGeometryIssues() {
     return;
   }
 
-  const issues = previewPositions === null ? geometryIssues : previewGeometryIssues;
+  const issueState =
+    previewPositions === null || previewState === null
+      ? stageBlockingState
+      : previewState;
+  const issues = GeometryIssueUI.withoutDismissed(
+    previewPositions === null ? geometryIssues : previewGeometryIssues,
+    issueState,
+    currentPerformanceId,
+    dismissedSpacingIssueKeys,
+  );
   const showAllFormations = stageBlockingState.settings.showAllFormations;
   const selectedIssues = issues.filter((issue) =>
     issue.kind === "spacing"
@@ -583,6 +601,7 @@ function renderGeometryIssues() {
   const appendIssueRow = (parent, issue) => {
     const item = document.createElement("li");
     item.className = "geometry-issue-entry";
+    if (issue.kind === "spacing") item.classList.add("has-dismiss");
     const row = document.createElement("button");
     row.type = "button";
     row.className = "geometry-issue-row";
@@ -640,6 +659,25 @@ function renderGeometryIssues() {
     row.append(statusDot, copy);
     item.append(row);
 
+    if (issue.kind === "spacing") {
+      const dismissalButton = document.createElement("button");
+      dismissalButton.type = "button";
+      dismissalButton.className = "geometry-issue-dismiss";
+      dismissalButton.textContent = "×";
+      dismissalButton.setAttribute("aria-label", `Ignore spacing concern: ${dancerNames}`);
+      dismissalButton.title = "Ignore this spacing concern until geometry changes";
+      dismissalButton.addEventListener("click", () => {
+        const key = GeometryIssueUI.spacingKey(issue, issueState, currentPerformanceId);
+        if (key === null) return;
+        dismissedSpacingIssueKeys.add(key);
+        geometryIssueListSignature = null;
+        refreshFormationIssueBadges();
+        renderGeometryIssues();
+        renderStage();
+      });
+      item.append(dismissalButton);
+    }
+
     if (issue.kind === "sprint") {
       const duration = getSuggestedTransitionDuration(issue);
       const setTimeButton = document.createElement("button");
@@ -674,75 +712,8 @@ function renderGeometryIssues() {
     geometryIssuesList.append(group);
   };
 
-  if (!showAllFormations) {
-    const spacingIssues = visibleIssues.filter((issue) => issue.kind === "spacing");
-    const transitionIssues = visibleIssues.filter(
-      (issue) => issue.kind === "sprint" || issue.kind === "data",
-    );
-    appendIssueGroup(
-      `${stageBlockingState.formations[selectedFormationIndex].name} spacing`,
-      spacingIssues,
-    );
-    if (transitionIssues.length > 0) {
-      const { fromFormationName, toFormationName } = transitionIssues[0];
-      appendIssueGroup(
-        `Transition ${fromFormationName} to ${toFormationName}`,
-        transitionIssues,
-      );
-    }
-    return;
-  }
-
-  const spacingGroups = new Map();
-  visibleIssues
-    .filter((issue) => issue.kind === "spacing")
-    .forEach((issue) => {
-      if (!spacingGroups.has(issue.formationIndex)) {
-        spacingGroups.set(issue.formationIndex, {
-          name: issue.formationName,
-          issues: [],
-        });
-      }
-      spacingGroups.get(issue.formationIndex).issues.push(issue);
-    });
-  [...spacingGroups.values()].forEach((group) =>
-    appendIssueGroup(`${group.name} spacing`, group.issues),
-  );
-
-  const transitionGroups = new Map();
-  visibleIssues
-    .filter((issue) => issue.kind === "sprint" || issue.kind === "data")
-    .forEach((issue) => {
-      const key = `${issue.fromFormationIndex}:${issue.toFormationIndex}`;
-      if (!transitionGroups.has(key)) {
-        transitionGroups.set(key, {
-          fromFormationName: issue.fromFormationName,
-          toFormationName: issue.toFormationName,
-          issues: [],
-        });
-      }
-      transitionGroups.get(key).issues.push(issue);
-    });
-  const sortedGroups = [...transitionGroups.values()]
-    .map((group) => {
-      group.issues.sort(
-        (first, second) =>
-          (second.dataError || second.impossible ? Infinity : second.requiredSpeedFtPerSec) -
-          (first.dataError || first.impossible ? Infinity : first.requiredSpeedFtPerSec),
-      );
-      return {
-        ...group,
-        worstSpeed: group.issues[0].dataError || group.issues[0].impossible
-          ? Infinity
-          : group.issues[0].requiredSpeedFtPerSec,
-      };
-    })
-    .sort((first, second) => second.worstSpeed - first.worstSpeed);
-  sortedGroups.forEach((group) =>
-    appendIssueGroup(
-      `Transition ${group.fromFormationName} to ${group.toFormationName}`,
-      group.issues,
-    ),
+  GeometryIssueUI.groupByFormation(visibleIssues, stageBlockingState.formations).forEach(
+    (group) => appendIssueGroup(group.name, group.issues),
   );
 }
 
@@ -832,17 +803,34 @@ function refreshGeometryIssues() {
           settings: { ...previewState.settings, geometryChecksEnabled: true },
         })
       : [];
+  const dismissalContexts = [{ issues: geometryIssues, state: stageBlockingState }];
+  if (previewState !== null) {
+    dismissalContexts.push({ issues: previewGeometryIssues, state: previewState });
+  }
+  GeometryIssueUI.pruneDismissed(
+    dismissedSpacingIssueKeys,
+    dismissalContexts,
+    currentPerformanceId,
+  );
   refreshFormationIssueBadges();
 
   renderGeometryIssues();
 }
 
 function refreshFormationIssueBadges() {
-  const issues = stageBlockingState.settings.geometryChecksEnabled
-    ? previewPositions === null
-      ? geometryIssues
-      : previewGeometryIssues
-    : [];
+  const issueState =
+    previewPositions === null || previewState === null
+      ? stageBlockingState
+      : previewState;
+  const issues =
+    stageBlockingState.settings.geometryChecksEnabled
+      ? GeometryIssueUI.withoutDismissed(
+          previewPositions === null ? geometryIssues : previewGeometryIssues,
+          issueState,
+          currentPerformanceId,
+          dismissedSpacingIssueKeys,
+        )
+      : [];
   const badgeSignature = JSON.stringify([
     stageBlockingState.formations.map((_, formationIndex) =>
       issues.filter(
@@ -860,7 +848,7 @@ function refreshFormationIssueBadges() {
 }
 
 function collectGeometryIssues(state) {
-  if (!state.settings.geometryChecksEnabled) return [];
+  if (!state.settings.geometryChecksEnabled || state.dancers.length === 0) return [];
   const { dancers, formations, settings, stage } = state;
   const issues = [];
   formations.forEach((formation, formationIndex) => {
@@ -1509,6 +1497,353 @@ function handleWorkspaceNameKeydown(event) {
   }
 }
 
+function updateStorageWarning() {
+  try {
+    const status = PerformanceLibrary.getStorageStatus(window.localStorage);
+    performanceStorageWarning.hidden = !status.warning;
+    performanceStorageWarning.textContent =
+      "Storage is almost full. Download shows you want to keep and delete unused performances.";
+  } catch (error) {
+    performanceStorageWarning.hidden = false;
+    performanceStorageWarning.textContent =
+      `Browser storage status is unavailable: ${error instanceof Error ? error.message : "unknown error"}`;
+  }
+}
+
+function renderPerformanceLibrary() {
+  performanceLibraryList.replaceChildren();
+  const performances = performanceLibraryIndex?.performances ?? [];
+  if (performances.length === 0) {
+    const emptyMessage = document.createElement("p");
+    emptyMessage.textContent = "No performances yet.";
+    performanceLibraryList.append(emptyMessage);
+    updateStorageWarning();
+    return;
+  }
+
+  performances.forEach((performance) => {
+    const item = document.createElement("article");
+    item.className = "performance-library-item";
+    item.setAttribute("role", "listitem");
+    item.tabIndex = 0;
+    item.title = "Double-click to open; double-click the name to rename";
+    item.addEventListener("keydown", (event) => {
+      if (event.target !== item || (event.key !== "Enter" && event.key !== " ")) return;
+      event.preventDefault();
+      switchToPerformance(performance.id);
+    });
+    if (performance.id === currentPerformanceId) item.classList.add("is-current");
+    item.addEventListener("dblclick", (event) => {
+      const target = event.target;
+      if (
+        !(target instanceof Element) ||
+        target.closest(".performance-library-actions, .performance-library-rename-input")
+      ) {
+        return;
+      }
+      if (target.closest(".performance-library-item-name")) {
+        startPerformanceRename(performance.id);
+        return;
+      }
+      switchToPerformance(performance.id);
+    });
+
+    const details = document.createElement("div");
+    details.className = "performance-library-item-details";
+    if (renamingPerformanceId === performance.id) {
+      const input = document.createElement("input");
+      input.className = "performance-library-rename-input";
+      input.maxLength = 60;
+      input.value = performance.performanceName;
+      input.setAttribute("aria-label", `Rename ${performance.performanceName}`);
+      input.addEventListener("keydown", (event) =>
+        handlePerformanceRenameKeydown(event, performance.id, input),
+      );
+      input.addEventListener("blur", () => {
+        window.setTimeout(() => finishPerformanceRename(performance.id, input, true), 0);
+      });
+      details.append(input);
+      window.setTimeout(() => {
+        input.focus();
+        input.select();
+      }, 0);
+    } else {
+      const name = document.createElement("span");
+      name.className = "performance-library-item-name";
+      name.setAttribute("role", "button");
+      name.tabIndex = 0;
+      name.textContent = performance.performanceName;
+      name.title = "Double-click to rename";
+      name.addEventListener("keydown", (event) => {
+        if (event.key !== "Enter" && event.key !== " ") return;
+        event.preventDefault();
+        event.stopPropagation();
+        startPerformanceRename(performance.id);
+      });
+      details.append(name);
+    }
+
+    const metadata = document.createElement("p");
+    metadata.className = "performance-library-item-meta";
+    const edited = new Date(performance.updatedAt);
+    const editedText = Number.isNaN(edited.getTime())
+      ? "Unknown"
+      : edited.toLocaleString();
+    metadata.textContent =
+      `Last edited ${editedText} · ${performance.dancerCount} dancers · ` +
+      `${performance.formationCount} formations`;
+    details.append(metadata);
+    item.append(details);
+
+    const actions = document.createElement("div");
+    actions.className = "performance-library-actions";
+    [
+      ["Duplicate", () => duplicatePerformance(performance.id), false],
+      ["Delete", () => deletePerformance(performance.id), false],
+    ].forEach(([label, action, disabled]) => {
+      const button = document.createElement("button");
+      button.type = "button";
+      button.className = "toolbar-button";
+      button.textContent = label;
+      button.disabled = disabled || renamingPerformanceId === performance.id;
+      button.addEventListener("click", action);
+      actions.append(button);
+    });
+    item.append(actions);
+    performanceLibraryList.append(item);
+  });
+  updateStorageWarning();
+}
+
+function setPerformanceLibraryOpen(open) {
+  performanceLibraryPanel.hidden = !open;
+  performanceLibraryToggle.setAttribute("aria-expanded", String(open));
+  if (open) renderPerformanceLibrary();
+}
+
+function startPerformanceRename(id) {
+  renamingPerformanceId = id;
+  renderPerformanceLibrary();
+}
+
+function finishPerformanceRename(id, input, commit) {
+  if (renamingPerformanceId !== id) return;
+  renamingPerformanceId = null;
+  if (commit) {
+    const name = input.value.trim().slice(0, 60) || DEFAULT_PERFORMANCE_NAME;
+    try {
+      const result = PerformanceLibrary.rename(
+        window.localStorage,
+        performanceLibraryIndex,
+        id,
+        name,
+      );
+      performanceLibraryIndex = result.index;
+      if (id === currentPerformanceId) {
+        stageBlockingState.performanceName = result.performance.performanceName;
+        updatePerformanceTitle();
+        workspaceStatus.textContent = "Saved";
+      }
+      setEditorError("");
+    } catch (error) {
+      setEditorError(`Could not rename performance: ${error instanceof Error ? error.message : "unknown error"}`);
+    }
+  }
+  renderPerformanceLibrary();
+}
+
+function handlePerformanceRenameKeydown(event, id, input) {
+  if (event.key === "Enter") {
+    event.preventDefault();
+    finishPerformanceRename(id, input, true);
+  } else if (event.key === "Escape") {
+    finishPerformanceRename(id, input, false);
+  }
+}
+
+function confirmUnsavedLibraryAction() {
+  return saveAutosave() ||
+    window.confirm("The current performance could not be saved. Continue without saving it?");
+}
+
+function switchToPerformance(id) {
+  if (id === currentPerformanceId) {
+    setPerformanceLibraryOpen(false);
+    return;
+  }
+  if (isPlaying || isAIRequestPending || previewPositions !== null) {
+    setEditorError("Pause playback and finish the AI preview before switching performances.");
+    return;
+  }
+  if (!confirmUnsavedLibraryAction()) return;
+
+  try {
+    const performance = PerformanceLibrary.load(window.localStorage, id);
+    const loadedState = normalizeLoadedState(performance.state);
+    loadedState.performanceName = performance.performanceName || loadedState.performanceName;
+    performanceLibraryIndex = PerformanceLibrary.setCurrent(
+      window.localStorage,
+      performanceLibraryIndex,
+      id,
+    );
+    currentPerformanceId = id;
+    applyLoadedState(
+      loadedState,
+      Number.isInteger(performance.selectedFormationIndex)
+        ? performance.selectedFormationIndex
+        : 0,
+    );
+    setPerformanceLibraryOpen(false);
+    setEditorError("");
+  } catch (error) {
+    setEditorError(`Could not open performance: ${error instanceof Error ? error.message : "unknown error"}`);
+  }
+}
+
+function createNewPerformance(copyRoster = false) {
+  if (isPlaying || isAIRequestPending || previewPositions !== null) {
+    setEditorError("Pause playback and finish the AI preview before creating a performance.");
+    return;
+  }
+  if (!confirmUnsavedLibraryAction()) return;
+
+  try {
+    const newState = normalizeLoadedState(
+      PerformanceLibrary.createBlankState(defaultShowState),
+    );
+    if (copyRoster) {
+      const dancers = JSON.parse(JSON.stringify(stageBlockingState.dancers));
+      const sourcePositions = stageBlockingState.formations[0].positions;
+      newState.dancers = dancers;
+      newState.formations.forEach((formation, formationIndex) => {
+        const fallback = defaultShowState.formations[
+          formationIndex % defaultShowState.formations.length
+        ].positions;
+        formation.positions = Object.fromEntries(
+          dancers.map((dancer, index) => {
+            const defaultId = defaultShowState.dancers[
+              index % defaultShowState.dancers.length
+            ].id;
+            return [
+              dancer.id,
+              sourcePositions[dancer.id] || fallback[defaultId] || { x: 0.5, y: 0.5 },
+            ];
+          }),
+        );
+      });
+    }
+    newState.performanceName = DEFAULT_PERFORMANCE_NAME;
+    const created = PerformanceLibrary.create(
+      window.localStorage,
+      performanceLibraryIndex,
+      { state: newState, selectedFormationIndex: 0 },
+    );
+    performanceLibraryIndex = created.index;
+    currentPerformanceId = created.performance.id;
+    applyLoadedState(newState, 0);
+    copyCurrentRoster.checked = false;
+    setPerformanceLibraryOpen(false);
+    setEditorError("");
+  } catch (error) {
+    setEditorError(`Could not create performance: ${error instanceof Error ? error.message : "unknown error"}`);
+  }
+}
+
+function duplicatePerformance(id) {
+  if (isPlaying || isAIRequestPending || previewPositions !== null) {
+    setEditorError("Pause playback and finish the AI preview before duplicating a performance.");
+    return;
+  }
+  if (!confirmUnsavedLibraryAction()) return;
+  try {
+    const duplicated = PerformanceLibrary.duplicate(
+      window.localStorage,
+      performanceLibraryIndex,
+      id,
+    );
+    performanceLibraryIndex = duplicated.index;
+    currentPerformanceId = duplicated.performance.id;
+    applyLoadedState(
+      normalizeLoadedState(duplicated.performance.state),
+      duplicated.performance.selectedFormationIndex,
+    );
+    setEditorError("");
+  } catch (error) {
+    setEditorError(`Could not duplicate performance: ${error instanceof Error ? error.message : "unknown error"}`);
+  }
+}
+
+function deletePerformance(id) {
+  if (isPlaying || isAIRequestPending || previewPositions !== null) {
+    setEditorError("Pause playback and finish the AI preview before deleting a performance.");
+    return;
+  }
+  const selected = performanceLibraryIndex?.performances.find(
+    (performance) => performance.id === id,
+  );
+  if (!selected || !window.confirm(`Delete "${selected.performanceName}"? This cannot be undone.`)) {
+    return;
+  }
+  if (id === currentPerformanceId && !confirmUnsavedLibraryAction()) return;
+
+  try {
+    let skippedPerformanceError = "";
+    performanceLibraryIndex = PerformanceLibrary.remove(
+      window.localStorage,
+      performanceLibraryIndex,
+      id,
+    );
+    if (id === currentPerformanceId) {
+      let openedAnother = false;
+      for (const candidate of performanceLibraryIndex.performances) {
+        try {
+          const nextPerformance = PerformanceLibrary.load(
+            window.localStorage,
+            candidate.id,
+          );
+          const nextState = normalizeLoadedState(nextPerformance.state);
+          nextState.performanceName =
+            nextPerformance.performanceName || nextState.performanceName;
+          performanceLibraryIndex = PerformanceLibrary.setCurrent(
+            window.localStorage,
+            performanceLibraryIndex,
+            candidate.id,
+          );
+          currentPerformanceId = candidate.id;
+          applyLoadedState(nextState, nextPerformance.selectedFormationIndex);
+          openedAnother = true;
+          break;
+        } catch (error) {
+          skippedPerformanceError ||= `Could not open "${candidate.performanceName}": ${
+            error instanceof Error ? error.message : "unknown error"
+          }`;
+        }
+      }
+      if (!openedAnother) {
+        const blankState = normalizeLoadedState(
+          PerformanceLibrary.createBlankState(defaultShowState),
+        );
+        const created = PerformanceLibrary.create(
+          window.localStorage,
+          performanceLibraryIndex,
+          { state: blankState, selectedFormationIndex: 0 },
+        );
+        performanceLibraryIndex = created.index;
+        currentPerformanceId = created.performance.id;
+        applyLoadedState(blankState, 0);
+        skippedPerformanceError =
+          "The remaining performances could not be opened; a blank performance was created.";
+      }
+      if (skippedPerformanceError) setEditorError(skippedPerformanceError);
+    } else {
+      setEditorError("");
+    }
+    renderPerformanceLibrary();
+  } catch (error) {
+    setEditorError(`Could not delete performance: ${error instanceof Error ? error.message : "unknown error"}`);
+  }
+}
+
 function scheduleAutosave() {
   window.clearTimeout(autosaveTimer);
   autosaveTimer = window.setTimeout(saveAutosave, 250);
@@ -1516,14 +1851,24 @@ function scheduleAutosave() {
 
 function saveAutosave() {
   try {
-    window.localStorage.setItem(
-      AUTOSAVE_KEY,
-      JSON.stringify({ state: stageBlockingState, selectedFormationIndex }),
+    if (!performanceLibraryIndex || !currentPerformanceId) {
+      throw new Error("No performance is open in the library.");
+    }
+    const result = PerformanceLibrary.save(
+      window.localStorage,
+      performanceLibraryIndex,
+      currentPerformanceId,
+      { state: stageBlockingState, selectedFormationIndex },
     );
-    workspaceStatus.textContent = "Saved on this device";
+    performanceLibraryIndex = result.index;
+    workspaceStatus.textContent = "Saved";
+    updateStorageWarning();
+    if (!performanceLibraryPanel.hidden) renderPerformanceLibrary();
+    return true;
   } catch (error) {
     const message = error instanceof Error ? error.message : "Storage is unavailable.";
     workspaceStatus.textContent = `Autosave unavailable: ${message}`;
+    return false;
   }
 }
 
@@ -1584,16 +1929,23 @@ function initializeCollapsiblePanel(panel, storageKey) {
   });
 }
 
-function restoreAutosave() {
+function restorePerformanceLibrary() {
   try {
-    const serialized = window.localStorage.getItem(AUTOSAVE_KEY);
-    if (!serialized) return "empty";
-
-    const saved = JSON.parse(serialized);
-    if (!isRecord(saved) || !isRecord(saved.state)) {
-      throw new Error("Saved show has an invalid structure.");
+    performanceLibraryIndex = PerformanceLibrary.initialize(window.localStorage, {
+      state: PerformanceLibrary.createBlankState(defaultShowState),
+      selectedFormationIndex: 0,
+    });
+    if (!performanceLibraryIndex.currentPerformanceId) {
+      const created = PerformanceLibrary.create(window.localStorage, performanceLibraryIndex, {
+        state: PerformanceLibrary.createBlankState(defaultShowState),
+        selectedFormationIndex: 0,
+      });
+      performanceLibraryIndex = created.index;
     }
-    const loadedState = validateLoadedState(saved.state);
+    currentPerformanceId = performanceLibraryIndex.currentPerformanceId;
+    const saved = PerformanceLibrary.load(window.localStorage, currentPerformanceId);
+    const loadedState = normalizeLoadedState(saved.state);
+    loadedState.performanceName = saved.performanceName || loadedState.performanceName;
     Object.assign(stageBlockingState, loadedState);
     stageLayout = null;
     synchronizeFormationPositions();
@@ -1609,7 +1961,7 @@ function restoreAutosave() {
     return "restored";
   } catch (error) {
     const message = error instanceof Error ? error.message : "Unknown storage error.";
-    setEditorError(`Could not restore saved show: ${message}`);
+    setEditorError(`Could not restore performance library: ${message}`);
     return "invalid";
   }
 }
@@ -2046,12 +2398,18 @@ function renderStage() {
   const displayPositions = getCurrentDisplayPositions();
   const usePreviewMarkers =
     previewPositions !== null && previewFormationIndex === selectedFormationIndex;
-  const markerIssues =
-    stageBlockingState.settings.geometryChecksEnabled
-      ? previewPositions === null
-        ? geometryIssues
-        : previewGeometryIssues
-      : [];
+  const markerState =
+    previewPositions === null || previewState === null
+      ? stageBlockingState
+      : previewState;
+  const markerIssues = stageBlockingState.settings.geometryChecksEnabled
+    ? GeometryIssueUI.withoutDismissed(
+        previewPositions === null ? geometryIssues : previewGeometryIssues,
+        markerState,
+        currentPerformanceId,
+        dismissedSpacingIssueKeys,
+      )
+    : [];
   const selectedSpacingIssues =
     usePreviewMarkers
       ? []
@@ -2152,14 +2510,15 @@ stageBlockingState.dancers.forEach((dancer, index) => {
     normalizeDancerColor(dancer.color) ??
     dancerColorIds[index % dancerColorIds.length];
 });
-const autosaveResult = restoreAutosave();
+const autosaveResult = restorePerformanceLibrary();
 updatePerformanceTitle();
 updateFormationControls();
 updateControls();
 syncGeometrySettingsInputs();
 refreshGeometryIssues();
 renderStage();
-if (autosaveResult !== "invalid") saveAutosave();
+if (autosaveResult !== "invalid") workspaceStatus.textContent = "Saved";
+renderPerformanceLibrary();
 
 function addDancer() {
   if (isEditingDisabled() || stageBlockingState.dancers.length >= 30) return;
@@ -2345,11 +2704,7 @@ function updateFormationTiming() {
 }
 
 function startNewShow() {
-  if (isAIRequestPending) return;
-  if (!window.confirm("Start a new show? This replaces the show saved on this device.")) {
-    return;
-  }
-  applyLoadedState(validateLoadedState(JSON.parse(JSON.stringify(defaultShowState))));
+  createNewPerformance(copyCurrentRoster.checked);
 }
 
 function stopPlayback() {
@@ -2524,7 +2879,7 @@ aiAcceptButton.addEventListener("click", acceptAIPreview);
 aiRejectButton.addEventListener("click", rejectAIPreview);
 aiUndoButton.addEventListener("click", undoLastAcceptedAIEdit);
 dancerPanel.addEventListener("toggle", renderStage);
-workspaceNameArea.addEventListener("dblclick", startWorkspaceRename);
+workspaceTitle.addEventListener("dblclick", startWorkspaceRename);
 workspaceTitle.addEventListener("keydown", (event) => {
   if (event.key === "Enter") startWorkspaceRename();
 });
@@ -2532,6 +2887,19 @@ editWorkspaceNameButton.addEventListener("click", startWorkspaceRename);
 workspaceNameInput.addEventListener("keydown", handleWorkspaceNameKeydown);
 workspaceNameInput.addEventListener("blur", () => finishWorkspaceRename(true));
 newShowButton.addEventListener("click", startNewShow);
+performanceLibraryToggle.addEventListener("click", (event) => {
+  if (event.detail > 1) return;
+  setPerformanceLibraryOpen(performanceLibraryPanel.hidden);
+});
+performanceLibraryClose.addEventListener("click", () => setPerformanceLibraryOpen(false));
+createPerformanceButton.addEventListener("click", () =>
+  createNewPerformance(copyCurrentRoster.checked),
+);
+document.addEventListener("keydown", (event) => {
+  if (event.key === "Escape" && !performanceLibraryPanel.hidden) {
+    setPerformanceLibraryOpen(false);
+  }
+});
 window.addEventListener("pagehide", saveAutosave);
 
 function isRecord(value) {
@@ -2590,8 +2958,8 @@ function validateLoadedState(data) {
   if (typeof geometryChecksEnabled !== "boolean") {
     throw new Error("settings.geometryChecksEnabled must be a boolean.");
   }
-  if (!Array.isArray(data.dancers) || data.dancers.length < 1 || data.dancers.length > 30) {
-    throw new Error("dancers must contain between 1 and 30 entries.");
+  if (!Array.isArray(data.dancers) || data.dancers.length > 30) {
+    throw new Error("dancers must contain between 0 and 30 entries.");
   }
   if (!Array.isArray(data.formations) || data.formations.length < 1) {
     throw new Error("formations must contain at least one entry.");
@@ -2667,6 +3035,141 @@ function validateLoadedState(data) {
   };
 }
 
+function normalizeLoadedState(data) {
+  if (!isRecord(data)) throw new Error("The show data must be an object.");
+  const defaults = JSON.parse(JSON.stringify(defaultShowState));
+  const name =
+    typeof data.performanceName === "string"
+      ? data.performanceName.trim().slice(0, 60) || DEFAULT_PERFORMANCE_NAME
+      : DEFAULT_PERFORMANCE_NAME;
+  const inputStage = isRecord(data.stage) ? data.stage : {};
+  const inputSettings = isRecord(data.settings) ? data.settings : {};
+  const widthFt =
+    Number.isInteger(inputStage.widthFt) && inputStage.widthFt >= 2
+      ? inputStage.widthFt
+      : defaults.stage.widthFt;
+  const depthFt =
+    Number.isInteger(inputStage.depthFt) && inputStage.depthFt >= 3
+      ? inputStage.depthFt
+      : defaults.stage.depthFt;
+  const settings = {
+    ...defaults.settings,
+    minSpacingFt:
+      typeof inputSettings.minSpacingFt === "number" &&
+      Number.isFinite(inputSettings.minSpacingFt) &&
+      inputSettings.minSpacingFt >= 0
+        ? inputSettings.minSpacingFt
+        : defaults.settings.minSpacingFt,
+    maxSpeedFtPerSec:
+      typeof inputSettings.maxSpeedFtPerSec === "number" &&
+      Number.isFinite(inputSettings.maxSpeedFtPerSec) &&
+      inputSettings.maxSpeedFtPerSec >= 0
+        ? inputSettings.maxSpeedFtPerSec
+        : defaults.settings.maxSpeedFtPerSec,
+    geometryChecksEnabled:
+      typeof inputSettings.geometryChecksEnabled === "boolean"
+        ? inputSettings.geometryChecksEnabled
+        : defaults.settings.geometryChecksEnabled,
+    showAllFormations:
+      typeof inputSettings.showAllFormations === "boolean"
+        ? inputSettings.showAllFormations
+        : defaults.settings.showAllFormations,
+    unit:
+      inputSettings.unit === "ft" || inputSettings.unit === "boxes"
+        ? inputSettings.unit
+        : defaults.settings.unit,
+    boxFt:
+      typeof inputSettings.boxFt === "number" &&
+      Number.isFinite(inputSettings.boxFt) &&
+      inputSettings.boxFt > 0
+        ? inputSettings.boxFt
+        : defaults.settings.boxFt,
+  };
+
+  const inputDancers = Array.isArray(data.dancers) ? data.dancers : defaults.dancers;
+  const dancerIds = new Set();
+  const dancers = inputDancers
+    .slice(0, 30)
+    .filter((dancer) => {
+      if (!isRecord(dancer) || typeof dancer.id !== "string" || !/^d\d+$/.test(dancer.id)) {
+        return false;
+      }
+      if (dancerIds.has(dancer.id)) return false;
+      const validName =
+        dancer.name === undefined ||
+        (typeof dancer.name === "string" && dancer.name.trim().length > 0);
+      const validColor =
+        dancer.color === undefined || normalizeDancerColor(dancer.color) !== null;
+      if (!validName || !validColor) return false;
+      dancerIds.add(dancer.id);
+      return true;
+    })
+    .map((dancer, index) => {
+      const fallback = defaults.dancers[index % defaults.dancers.length];
+      return {
+        id: dancer.id,
+        name:
+          typeof dancer.name === "string"
+            ? dancer.name.trim()
+            : fallback.name,
+        color:
+          normalizeDancerColor(dancer.color) ||
+          fallback.color,
+      };
+    });
+  const inputFormations = Array.isArray(data.formations)
+    ? data.formations
+    : defaults.formations;
+  let nextStartSec = 0;
+  const formations = inputFormations
+    .map((formation, index) => {
+      if (!isRecord(formation)) return null;
+      const fallback = defaults.formations[index % defaults.formations.length];
+      if (
+        formation.name !== undefined &&
+        (typeof formation.name !== "string" || !formation.name.trim())
+      ) {
+        return null;
+      }
+      const holdSec =
+        typeof formation.holdSec === "number" &&
+        Number.isFinite(formation.holdSec) &&
+        formation.holdSec >= 0.1
+          ? formation.holdSec
+          : fallback.holdSec;
+      const transitionSec =
+        typeof formation.transitionSec === "number" &&
+        Number.isFinite(formation.transitionSec) &&
+        formation.transitionSec >= 0
+          ? formation.transitionSec
+          : fallback.transitionSec;
+      const normalized = {
+        name:
+          typeof formation.name === "string"
+            ? formation.name.trim()
+            : fallback.name,
+        startSec: nextStartSec,
+        holdSec,
+        transitionSec,
+        positions: isRecord(formation.positions)
+          ? formation.positions
+          : fallback.positions,
+      };
+      nextStartSec += holdSec + transitionSec;
+      return normalized;
+    })
+    .filter(Boolean);
+  if (formations.length === 0) formations.push(...defaults.formations);
+
+  return validateLoadedState({
+    performanceName: name,
+    stage: { widthFt, depthFt },
+    settings,
+    dancers,
+    formations,
+  });
+}
+
 function updateSequenceNumbers() {
   nextDancerId = stageBlockingState.dancers.reduce(
     (nextId, dancer) => Math.max(nextId, Number(dancer.id.slice(1)) + 1),
@@ -2702,6 +3205,7 @@ function applyLoadedState(loadedState, formationIndex = 0) {
     Math.min(formationIndex, stageBlockingState.formations.length - 1),
   );
   selectedDancerIds.clear();
+  dismissedSpacingIssueKeys.clear();
   highlightedDancerIds.clear();
   highlightedIssueKind = null;
   playbackTime = getCurrentFormation().startSec;
@@ -2716,7 +3220,8 @@ function applyLoadedState(loadedState, formationIndex = 0) {
   refreshGeometryIssues();
   renderStage();
   setEditorError("");
-  scheduleAutosave();
+  workspaceStatus.textContent = "Saved";
+  updateStorageWarning();
 }
 
 function saveJson() {
@@ -2750,8 +3255,17 @@ function handleJsonFile() {
   const reader = new FileReader();
   reader.onload = () => {
     try {
-      const loadedState = validateLoadedState(JSON.parse(String(reader.result)));
-      applyLoadedState(loadedState);
+      const loadedState = normalizeLoadedState(JSON.parse(String(reader.result)));
+      if (!confirmUnsavedLibraryAction()) return;
+      const created = PerformanceLibrary.create(
+        window.localStorage,
+        performanceLibraryIndex,
+        { state: loadedState, selectedFormationIndex: 0 },
+      );
+      performanceLibraryIndex = created.index;
+      currentPerformanceId = created.performance.id;
+      applyLoadedState(loadedState, 0);
+      setPerformanceLibraryOpen(false);
     } catch (error) {
       const message = error instanceof Error ? error.message : "Unknown validation error.";
       setEditorError(`Could not load JSON: ${message}`);

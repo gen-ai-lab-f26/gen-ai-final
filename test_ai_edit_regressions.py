@@ -1,6 +1,7 @@
 import copy
 import importlib.util
 import json
+import math
 import sys
 import unittest
 from pathlib import Path
@@ -14,6 +15,7 @@ if HAS_PLAYWRIGHT:
     from playwright.sync_api import sync_playwright
 
     from evals import run_eval
+    from checks import run_checks
     from server import deterministic_edit_for_instruction
 
 
@@ -57,7 +59,7 @@ class AIEditRegressionTests(unittest.TestCase):
             },
             "double-v": {
                 "ops": [{"op": "double_v", "dancers": "all"}],
-                "explanation": "Arrange the dancers in two nested Vs.",
+                "explanation": "Arrange the dancers in nested Vs.",
             },
             "boundary-move": {
                 "ops": [
@@ -103,6 +105,19 @@ class AIEditRegressionTests(unittest.TestCase):
                 }],
                 "explanation": "Offset alternating lines horizontally.",
                 "source": "model",
+                "routing": {
+                    "initial_model": "openai/gpt-4o-mini",
+                    "model": "deepseek/deepseek-chat",
+                    "reason": "abstract_request",
+                    "models_attempted": [
+                        "openai/gpt-4o-mini",
+                        "deepseek/deepseek-chat",
+                    ],
+                    "fallback_used": True,
+                    "fallback_reason": "invalid_response",
+                    "latency_ms": 120.5,
+                    "success": True,
+                },
             },
             "abstract-followup": {
                 "ops": [
@@ -119,8 +134,13 @@ class AIEditRegressionTests(unittest.TestCase):
                         "about": "centroid",
                     },
                 ],
-                "explanation": "Make the formation more fluid with a small turn and scale.",
+                "explanation": "Make the formation more fluid with a turn and scale.",
                 "source": "model",
+            },
+            "no-op-refusal": {
+                "ops": [],
+                "message": "I cannot delete the entire roster; dancers must remain.",
+                "outcome": "refusal",
             },
         }
         run_eval.prepare_offline_route(cls.page, cls.replies)
@@ -135,6 +155,9 @@ class AIEditRegressionTests(unittest.TestCase):
 
     def setUp(self):
         self.state = run_eval.load_fixture("s1_grid16")
+        self.page.evaluate(
+            "document.querySelector('.geometry-panel').open = true"
+        )
 
     def _small_stage_v_state(self):
         state = run_eval.load_fixture("s1_grid16")
@@ -150,6 +173,36 @@ class AIEditRegressionTests(unittest.TestCase):
             for index, dancer in enumerate(state["dancers"])
         }
         return state
+
+    def _geometry_state(self, names=None):
+        names = names or [f"Dancer {index + 1}" for index in range(16)]
+        stage = {"widthFt": 40, "depthFt": 30}
+        dancers = [
+            {"id": f"d{index + 1}", "name": name, "color": "grey"}
+            for index, name in enumerate(names)
+        ]
+        positions = {
+            dancer["id"]: {
+                "x": (6 + (index % 4) * 8) / stage["widthFt"],
+                "y": (5 + (index // 4) * 6) / stage["depthFt"],
+            }
+            for index, dancer in enumerate(dancers)
+        }
+        return {
+            "stage": stage,
+            "settings": {"minSpacingFt": 3},
+            "dancers": dancers,
+            "formations": [{"name": "Start", "positions": positions}],
+        }
+
+    def _apply_geometry(self, state, operation):
+        return self.page.evaluate(
+            """({state, operation}) =>
+              FormationGeometry.applyStructuredOperations(
+                state, [operation], 0, [], state.settings
+              )""",
+            {"state": state, "operation": operation},
+        )
 
     def _accept(self, case_id, prompt, apply_spacing_override=False):
         run_eval.install_state(self.page, copy.deepcopy(self.state))
@@ -246,7 +299,7 @@ class AIEditRegressionTests(unittest.TestCase):
         )
         _response, _body, _ops, _outcome, _message, _latency = run_eval.submit_case(
             self.page,
-            {"id": "abstract-followup", "prompt": "make the formation less rigid"},
+            {"id": "abstract-followup", "prompt": "make the formation less rigid and rotate 4 degrees"},
             first_edit,
             already_installed=True,
         )
@@ -273,6 +326,121 @@ class AIEditRegressionTests(unittest.TestCase):
         center_y = sum(point["y"] * stage["depthFt"] for point in positions) / len(positions)
         self.assertAlmostEqual(center_x, stage["widthFt"] / 2, delta=1)
         self.assertAlmostEqual(center_y, stage["depthFt"] / 2, delta=1)
+
+    def test_no_op_roster_refusal_is_shown_without_changing_formation(self):
+        run_eval.install_state(self.page, copy.deepcopy(self.state))
+        before = run_eval.snapshot(self.page)
+        response, _body, ops, outcome, message, _latency = run_eval.submit_case(
+            self.page,
+            {"id": "no-op-refusal", "prompt": "Delete everyone."},
+            before,
+            already_installed=True,
+        )
+
+        self.assertEqual(response.status, 200)
+        self.assertEqual(ops, [])
+        self.assertEqual(outcome, "refusal")
+        self.assertIn("delete the entire roster", message)
+        self.assertEqual(self.page.locator("#ai-chat-status").inner_text(), message)
+        self.assertTrue(self.page.locator("#ai-preview").is_hidden())
+        self.assertEqual(run_eval.snapshot(self.page), before)
+
+    def test_windows_layout_has_half_spacing_offsets_and_stage_centered_coordinates(self):
+        scenarios = (
+            (17, {"widthFt": 40, "depthFt": 30}, (2, 3, 4)),
+            (10, {"widthFt": 30, "depthFt": 24}, (2, 3)),
+        )
+        for count, stage, row_counts in scenarios:
+            state = self._geometry_state(
+                [f"Dancer {index + 1}" for index in range(count)]
+            )
+            state["stage"] = stage
+            for rows in row_counts:
+                with self.subTest(count=count, rows=rows):
+                    result = self._apply_geometry(
+                        state,
+                        {
+                            "op": "layout",
+                            "kind": "windows",
+                            "dancers": "all",
+                            "rows": rows,
+                            "anchor": "center",
+                            "extent": "current",
+                        },
+                    )
+                    positions = result["state"]["formations"][0]["positions"]
+                    grouped = {}
+                    for dancer in state["dancers"]:
+                        point = positions[dancer["id"]]
+                        grouped.setdefault(
+                            round(point["y"] * stage["depthFt"], 5), []
+                        ).append(point["x"] * stage["widthFt"])
+                    ordered_rows = [
+                        sorted(grouped[y]) for y in sorted(grouped)
+                    ]
+                    self.assertEqual(len(ordered_rows), rows)
+                    self.assertAlmostEqual(
+                        sum(
+                            positions[dancer["id"]]["x"] * stage["widthFt"]
+                            for dancer in state["dancers"]
+                        ) / count,
+                        stage["widthFt"] / 2,
+                        delta=0.1,
+                    )
+                    center_y = sum(
+                        positions[dancer["id"]]["y"] * stage["depthFt"]
+                        for dancer in state["dancers"]
+                    ) / count
+                    self.assertAlmostEqual(center_y, stage["depthFt"] / 2, delta=0.1)
+                    all_gaps = []
+                    for row in ordered_rows:
+                        gaps = [
+                            right - left for left, right in zip(row, row[1:])
+                        ]
+                        self.assertLessEqual(max(gaps) - min(gaps), 0.1)
+                        all_gaps.extend(gaps)
+                    spacing = sorted(all_gaps)[len(all_gaps) // 2]
+                    for previous, current in zip(ordered_rows, ordered_rows[1:]):
+                        phase = (current[0] - previous[0]) % spacing
+                        self.assertAlmostEqual(phase, spacing / 2, delta=0.1)
+
+    def test_diagonal_lines_are_straight_parallel_centered_and_directional(self):
+        scenarios = (
+            (17, {"widthFt": 50, "depthFt": 40}, 3, "downstage_right"),
+            (8, {"widthFt": 30, "depthFt": 24}, 1, "downstage_left"),
+        )
+        for count, stage, lines, direction in scenarios:
+            with self.subTest(count=count, lines=lines, direction=direction):
+                state = self._geometry_state(
+                    [f"Dancer {index + 1}" for index in range(count)]
+                )
+                state["stage"] = stage
+                result = self._apply_geometry(
+                    state,
+                    {
+                        "op": "diagonal_lines",
+                        "dancers": "all",
+                        "lines": lines,
+                        "direction": direction,
+                    },
+                )
+                failures = run_checks(
+                    {
+                        "expected_outcome": "accepted",
+                        "checks": [{
+                            "type": "diagonal_lines",
+                            "lines": lines,
+                            "direction": direction,
+                            "toleranceFt": 0.2,
+                            "centered": True,
+                        }],
+                    },
+                    state,
+                    result["state"],
+                    "accepted",
+                    "Arranged the dancers in diagonal lines.",
+                )
+                self.assertEqual(failures, [])
 
     def test_stage_size_changes_uniformly_scale_all_formations(self):
         state = run_eval.load_fixture("s1_grid16")
@@ -1003,6 +1171,291 @@ class AIEditRegressionTests(unittest.TestCase):
         self.assertEqual(
             results,
             [{"kind": "circle", "success": True}, {"kind": "grid", "success": True}],
+        )
+
+    def test_slot_rotation_moves_two_people_without_changing_ring_geometry(self):
+        state = self._geometry_state([f"Dancer {index + 1}" for index in range(8)])
+        stage = state["stage"]
+        for index, dancer in enumerate(state["dancers"]):
+            angle = 2 * math.pi * index / len(state["dancers"])
+            state["formations"][0]["positions"][dancer["id"]] = {
+                "x": (20 + 6 * math.cos(angle)) / stage["widthFt"],
+                "y": (15 + 6 * math.sin(angle)) / stage["depthFt"],
+            }
+        before = copy.deepcopy(state["formations"][0]["positions"])
+        cases = ((2, "counterclockwise"), (6, "clockwise"))
+        for steps, direction in cases:
+            with self.subTest(steps=steps, direction=direction):
+                result = self._apply_geometry(
+                    state,
+                    {
+                        "op": "rotate_ring",
+                        "dancers": "all",
+                        "steps": steps,
+                        "direction": direction,
+                    },
+                )
+                after = result["state"]["formations"][0]["positions"]
+                self.assertEqual(
+                    {
+                        (round(point["x"], 8), round(point["y"], 8))
+                        for point in before.values()
+                    },
+                    {
+                        (round(point["x"], 8), round(point["y"], 8))
+                        for point in after.values()
+                    },
+                )
+                self.assertEqual(after["d1"], before["d7"])
+                self.assertIn(
+                    f"{steps} positions {direction}",
+                    result["reports"][0],
+                )
+
+    def test_axis_scale_changes_only_requested_horizontal_coordinates(self):
+        state = self._geometry_state()
+        before = copy.deepcopy(state["formations"][0]["positions"])
+        result = self._apply_geometry(
+            state,
+            {
+                "op": "scale",
+                "dancers": "all",
+                "factor": 1.25,
+                "about": "centroid",
+                "axis": "x",
+            },
+        )
+        after = result["state"]["formations"][0]["positions"]
+        for dancer_id, position in before.items():
+            self.assertEqual(after[dancer_id]["y"], position["y"])
+        self.assertNotEqual(after["d1"]["x"], before["d1"]["x"])
+
+    def test_axis_compact_preserves_y_and_both_axis_scale_changes_both(self):
+        state = self._geometry_state()
+        before = copy.deepcopy(state["formations"][0]["positions"])
+        compacted = self._apply_geometry(
+            state,
+            {"op": "compact", "dancers": "all", "axis": "x"},
+        )["state"]["formations"][0]["positions"]
+        for dancer_id, position in before.items():
+            self.assertEqual(compacted[dancer_id]["y"], position["y"])
+        self.assertNotEqual(compacted["d1"]["x"], before["d1"]["x"])
+
+        scaled = self._apply_geometry(
+            state,
+            {
+                "op": "scale",
+                "dancers": "all",
+                "factor": 1.2,
+                "about": "centroid",
+                "axis": "both",
+            },
+        )["state"]["formations"][0]["positions"]
+        self.assertNotEqual(scaled["d1"]["x"], before["d1"]["x"])
+        self.assertNotEqual(scaled["d1"]["y"], before["d1"]["y"])
+
+    def test_triangle_operation_builds_centered_rows_with_named_apex(self):
+        names = ["Maya"] + [f"Dancer {index}" for index in range(2, 18)]
+        state = self._geometry_state(names)
+        for apex in ("downstage", "upstage"):
+            with self.subTest(apex=apex):
+                result = self._apply_geometry(
+                    state,
+                    {
+                        "op": "triangle",
+                        "dancers": "all",
+                        "apex": apex,
+                        "leader": "Maya",
+                    },
+                )
+                positions = result["state"]["formations"][0]["positions"]
+                width = state["stage"]["widthFt"]
+                depth = state["stage"]["depthFt"]
+                rows = {}
+                for dancer in state["dancers"]:
+                    point = positions[dancer["id"]]
+                    rows.setdefault(round(point["y"] * depth, 5), []).append(
+                        point["x"] * width
+                    )
+                row_order = sorted(rows, reverse=apex == "downstage")
+                self.assertEqual(
+                    [len(rows[row]) for row in row_order],
+                    [1, 2, 3, 4, 7],
+                )
+                for row in rows.values():
+                    self.assertAlmostEqual(sum(row) / len(row), width / 2, delta=0.1)
+                    gaps = [
+                        right - left
+                        for left, right in zip(sorted(row), sorted(row)[1:])
+                    ]
+                    if gaps:
+                        self.assertLessEqual(max(gaps) - min(gaps), 0.1)
+                leader = positions["d1"]["y"] * depth
+                if apex == "downstage":
+                    self.assertAlmostEqual(leader, max(rows), places=5)
+                else:
+                    self.assertAlmostEqual(leader, min(rows), places=5)
+
+    def test_triangle_named_front_placement_is_not_a_v(self):
+        names = ["XX"] + [f"Dancer {index}" for index in range(2, 17)]
+        state = self._geometry_state(names)
+        result = self._apply_geometry(
+            state,
+            {
+                "op": "layout",
+                "kind": "triangle",
+                "dancers": "all",
+                "anchor": "current",
+                "extent": "current",
+                "namedSlots": [{"dancer": "XX", "position": "front"}],
+            },
+        )
+        stage = state["stage"]
+        positions = result["state"]["formations"][0]["positions"]
+        front_y = max(point["y"] for point in positions.values())
+        back_y = min(point["y"] for point in positions.values())
+        self.assertAlmostEqual(positions["d1"]["y"], front_y)
+        self.assertGreaterEqual(
+            sum(
+                abs(point["y"] * stage["depthFt"] - back_y * stage["depthFt"]) < 0.1
+                for point in positions.values()
+            ),
+            3,
+        )
+
+    def test_three_five_and_six_requested_rows_are_created_exactly(self):
+        for rows in (3, 5, 6):
+            with self.subTest(rows=rows):
+                result = self._apply_geometry(
+                    self._geometry_state(),
+                    {"op": "layout", "kind": "rows", "dancers": "all", "rows": rows},
+                )
+                positions = result["state"]["formations"][0]["positions"]
+                self.assertEqual(
+                    len({round(point["y"], 8) for point in positions.values()}),
+                    rows,
+                )
+
+    def test_named_dancers_are_placed_at_front_of_four_columns(self):
+        names = ["x", "y", "z", "h"] + [
+            f"Dancer {index}" for index in range(5, 17)
+        ]
+        state = self._geometry_state(names)
+        result = self._apply_geometry(
+            state,
+            {
+                "op": "layout",
+                "kind": "columns",
+                "cols": 4,
+                "dancers": "all",
+                "namedSlots": [
+                    {"dancer": name, "position": "front"}
+                    for name in names[:4]
+                ],
+            },
+        )
+        positions = result["state"]["formations"][0]["positions"]
+        front_columns = set()
+        for dancer in state["dancers"][:4]:
+            position = positions[dancer["id"]]
+            column_x = round(position["x"] * state["stage"]["widthFt"], 5)
+            same_column = [
+                positions[entry["id"]]["y"]
+                for entry in state["dancers"]
+                if round(
+                    positions[entry["id"]]["x"] * state["stage"]["widthFt"],
+                    5,
+                ) == column_x
+            ]
+            self.assertAlmostEqual(position["y"], max(same_column))
+            front_columns.add(column_x)
+        self.assertEqual(len(front_columns), 4)
+
+    def test_ordered_leaders_are_assigned_to_the_front_of_each_column(self):
+        names = ["Maya", "Jo", "Eli", "Kai"] + [
+            f"Dancer {index}" for index in range(5, 17)
+        ]
+        state = self._geometry_state(names)
+        leaders = ["Kai", "Eli", "Jo", "Maya"]
+        result = self._apply_geometry(
+            state,
+            {
+                "op": "layout",
+                "kind": "columns",
+                "cols": 4,
+                "dancers": "all",
+                "leaders": leaders,
+            },
+        )
+        positions = result["state"]["formations"][0]["positions"]
+        width = state["stage"]["widthFt"]
+        depth = state["stage"]["depthFt"]
+        column_centers = sorted({
+            round(positions[dancer["id"]]["x"] * width, 5)
+            for dancer in state["dancers"]
+        })
+        for leader, column_center in zip(leaders, column_centers):
+            dancer = next(entry for entry in state["dancers"] if entry["name"] == leader)
+            position = positions[dancer["id"]]
+            self.assertAlmostEqual(position["x"] * width, column_center, places=5)
+            column_y = [
+                positions[entry["id"]]["y"] * depth
+                for entry in state["dancers"]
+                if round(positions[entry["id"]]["x"] * width, 5) == column_center
+            ]
+            self.assertAlmostEqual(position["y"] * depth, max(column_y), places=5)
+
+    def test_ordered_leaders_are_assigned_to_each_row_in_layout_order(self):
+        state = self._geometry_state()
+        leaders = [dancer["name"] for dancer in state["dancers"][:4]]
+        result = self._apply_geometry(
+            state,
+            {
+                "op": "layout",
+                "kind": "rows",
+                "rows": 4,
+                "dancers": "all",
+                "leaders": leaders,
+            },
+        )
+        positions = result["state"]["formations"][0]["positions"]
+        depth = state["stage"]["depthFt"]
+        row_centers = sorted({
+            round(positions[dancer["id"]]["y"] * depth, 5)
+            for dancer in state["dancers"]
+        })
+        for leader, row_center in zip(leaders, row_centers):
+            dancer = next(entry for entry in state["dancers"] if entry["name"] == leader)
+            self.assertAlmostEqual(
+                positions[dancer["id"]]["y"] * depth,
+                row_center,
+                places=5,
+            )
+
+    def test_column_spacing_report_matches_final_horizontal_positions(self):
+        state = self._geometry_state()
+        result = self._apply_geometry(
+            state,
+            {
+                "op": "scale",
+                "dancers": "all",
+                "factor": 0.8,
+                "about": "stage center",
+                "axis": "x",
+            },
+        )
+        positions = result["state"]["formations"][0]["positions"]
+        centers = sorted({
+            round(
+                positions[dancer["id"]]["x"] * state["stage"]["widthFt"],
+                5,
+            )
+            for dancer in state["dancers"]
+        })
+        expected_gap = centers[1] - centers[0]
+        self.assertIn(
+            f"Between-column spacing {expected_gap:.1f} ft",
+            result["reports"][0],
         )
 
     def test_valid_positions_survive_performance_save_and_reload(self):

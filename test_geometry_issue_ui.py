@@ -23,13 +23,13 @@ class GeometryIssueUITests(unittest.TestCase):
         )
         return json.loads(completed.stdout.strip())
 
-    def test_groups_spacing_and_travel_issues_under_their_formation(self):
+    def test_groups_transition_issues_under_the_arriving_formation(self):
         result = self.run_javascript(
             r"""
 const issues = [
   {kind: "spacing", formationIndex: 0, id: "spacing-a"},
   {kind: "spacing", formationIndex: 1, id: "spacing-b"},
-  {kind: "sprint", fromFormationIndex: 0, id: "travel-a"},
+  {kind: "sprint", fromFormationIndex: 0, toFormationIndex: 1, id: "travel-a"},
   {kind: "data", fromFormationIndex: 1, id: "travel-b"},
 ];
 const groups = GeometryIssueUI.groupByFormation(
@@ -45,8 +45,8 @@ JSON.stringify(groups.map((group) => ({
         self.assertEqual(
             result,
             [
-                {"name": "Formation 1", "kinds": ["spacing", "sprint"]},
-                {"name": "Formation 2", "kinds": ["spacing", "data"]},
+                {"name": "Formation 1", "kinds": ["spacing"]},
+                {"name": "Formation 2", "kinds": ["spacing", "sprint", "data"]},
             ],
         )
 

@@ -625,7 +625,9 @@ function renderGeometryIssues() {
   const selectedIssues = issues.filter((issue) =>
     issue.kind === "spacing"
       ? issue.formationIndex === selectedFormationIndex
-      : issue.fromFormationIndex === selectedFormationIndex,
+      : issue.kind === "sprint"
+        ? issue.toFormationIndex === selectedFormationIndex
+        : issue.fromFormationIndex === selectedFormationIndex,
   );
   const visibleIssues = showAllFormations ? issues : selectedIssues;
   const issueCount = visibleIssues.length;
@@ -726,9 +728,10 @@ function renderGeometryIssues() {
       const targetPace = paceNameForSpeed(issue.maxSpeedFtPerSec);
       const durationText =
         duration === null ? "no safe time" : `${formatGeometryNumber(duration)} secs`;
-      summary.textContent = `${dancerNames} needs more time for this transition`;
+      summary.textContent =
+        `Getting to ${issue.toFormationName}: ${dancerNames} covers ${formatFeet(issue.distanceFt)} in ${formatGeometryNumber(issue.transitionDurationSec)} secs`;
       detail.textContent =
-        `Covers ${formatFeet(issue.distanceFt)} in ${formatGeometryNumber(issue.transitionDurationSec)} secs, which is a ${pace}. Give ${dancerNames} ${durationText} for a ${targetPace}.`;
+        `This is a ${pace}. Give ${dancerNames} ${durationText} for a ${targetPace}.`;
     }
 
     copy.append(summary, detail);
@@ -912,8 +915,8 @@ function refreshFormationIssueBadges() {
       issues.filter(
         (issue) =>
           (issue.kind === "spacing" && issue.formationIndex === formationIndex) ||
-          ((issue.kind === "sprint" || issue.kind === "data") &&
-            issue.fromFormationIndex === formationIndex),
+          (issue.kind === "sprint" && issue.toFormationIndex === formationIndex) ||
+          (issue.kind === "data" && issue.fromFormationIndex === formationIndex),
       ).length,
     ),
   ]);
@@ -995,17 +998,22 @@ function setAIStatus(message, isError = false) {
 }
 
 function validateAIEditResponse(response) {
-  const allowedResponseKeys = ["ops", "explanation", "usage", "source"];
+  const allowedResponseKeys = ["ops", "explanation", "message", "usage", "source", "routing"];
+  const hasExplanation = isRecord(response) &&
+    Object.prototype.hasOwnProperty.call(response, "explanation");
+  const hasMessage = isRecord(response) &&
+    Object.prototype.hasOwnProperty.call(response, "message");
   if (
     !isRecord(response) ||
     Object.keys(response).some((key) => !allowedResponseKeys.includes(key)) ||
     !Object.prototype.hasOwnProperty.call(response, "ops") ||
-    !Object.prototype.hasOwnProperty.call(response, "explanation") ||
+    hasExplanation === hasMessage ||
     !Array.isArray(response.ops)
   ) {
     throw new Error(AI_FORMAT_ERROR);
   }
-  if (typeof response.explanation !== "string") {
+  const userMessage = hasMessage ? response.message : response.explanation;
+  if (typeof userMessage !== "string") {
     throw new Error(AI_FORMAT_ERROR);
   }
   if ("source" in response && !["deterministic", "model"].includes(response.source)) {
@@ -1019,6 +1027,57 @@ function validateAIEditResponse(response) {
       Object.values(response.usage).some(
         (value) => typeof value !== "number" || !Number.isFinite(value) || value < 0,
       )
+    ) {
+      throw new Error(AI_FORMAT_ERROR);
+    }
+  }
+  if ("routing" in response) {
+    const routing = response.routing;
+    const routingKeys = [
+      "initial_model",
+      "model",
+      "reason",
+      "models_attempted",
+      "fallback_used",
+      "fallback_reason",
+      "latency_ms",
+      "success",
+    ];
+    const knownReasons = new Set([
+      "abstract_request",
+      "complex_formation",
+      "deterministic_shortcut",
+      "follow_up_request",
+      "geometry_revision",
+      "multi_step_request",
+      "nested_formation",
+      "routing_disabled",
+      "straightforward_request",
+    ]);
+    const validModel = (model) =>
+      model === null || (typeof model === "string" && model.length > 0 && model.length <= 200);
+    if (
+      !isRecord(routing) ||
+      Object.keys(routing).length !== routingKeys.length ||
+      Object.keys(routing).some((key) => !routingKeys.includes(key)) ||
+      !validModel(routing.initial_model) ||
+      !validModel(routing.model) ||
+      !knownReasons.has(routing.reason) ||
+      !Array.isArray(routing.models_attempted) ||
+      routing.models_attempted.length > 2 ||
+      routing.models_attempted.some((model) => !validModel(model) || model === null) ||
+      typeof routing.fallback_used !== "boolean" ||
+      (routing.fallback_reason !== null && routing.fallback_reason !== "invalid_response") ||
+      typeof routing.latency_ms !== "number" ||
+      !Number.isFinite(routing.latency_ms) ||
+      routing.latency_ms < 0 ||
+      typeof routing.success !== "boolean" ||
+      (routing.fallback_used &&
+        (routing.models_attempted.length !== 2 ||
+          routing.fallback_reason !== "invalid_response" ||
+          routing.model !== routing.models_attempted[1])) ||
+      (!routing.fallback_used &&
+        (routing.models_attempted.length > 1 || routing.fallback_reason !== null))
     ) {
       throw new Error(AI_FORMAT_ERROR);
     }
@@ -1095,10 +1154,11 @@ function validateAIEditResponse(response) {
   });
   const validatedResponse = {
     ops: response.ops,
-    explanation: response.explanation.replace(/\s+/g, " ").trim(),
+    explanation: userMessage.replace(/\s+/g, " ").trim(),
     source: response.source ?? "unknown",
   };
   if ("usage" in response) validatedResponse.usage = response.usage;
+  if ("routing" in response) validatedResponse.routing = response.routing;
   return validatedResponse;
 }
 
@@ -1144,8 +1204,10 @@ async function requestAIEditProposal(payload) {
   }
   if (!response.ok) {
     throw new Error(
-      isRecord(responseData) && typeof responseData.error === "string"
-        ? responseData.error
+      isRecord(responseData) && typeof responseData.message === "string"
+        ? responseData.message
+        : isRecord(responseData) && typeof responseData.error === "string"
+          ? responseData.error
         : `AI request failed (HTTP ${response.status}).`,
     );
   }
@@ -2268,8 +2330,8 @@ function renderFormationStrip() {
     const issueCount = activeIssues.filter(
       (issue) =>
         (issue.kind === "spacing" && issue.formationIndex === index) ||
-        ((issue.kind === "sprint" || issue.kind === "data") &&
-          issue.fromFormationIndex === index),
+        (issue.kind === "sprint" && issue.toFormationIndex === index) ||
+        (issue.kind === "data" && issue.fromFormationIndex === index),
     ).length;
     if (issueCount > 0) {
       const issueBadge = document.createElement("span");
@@ -2671,7 +2733,7 @@ function renderStage() {
     usePreviewMarkers
       ? []
       : markerIssues.filter(
-          (issue) => issue.kind === "sprint" && issue.fromFormationIndex === selectedFormationIndex,
+          (issue) => issue.kind === "sprint" && issue.toFormationIndex === selectedFormationIndex,
         );
   const spacingDancerIds = new Set();
   const sprintDancerIds = new Set();

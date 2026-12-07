@@ -1548,6 +1548,12 @@ h2 {
   gap: var(--size-16px);
 }
 
+.geometry-setting-help {
+  margin: var(--size-5px) 0;
+  color: var(--color-body-text);
+  font-size: var(--type-0-82rem);
+}
+
 .formation-issue-count {
   display: inline-grid;
   min-width: var(--size-20px);

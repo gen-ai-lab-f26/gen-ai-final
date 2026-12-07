@@ -1,0 +1,10 @@
+{
+  "name": "s1_grid17",
+  "stage": { "widthFt": 50, "depthFt": 40 },
+  "settings": { "minSpacingFt": 2.5, "maxSpeedFtPerSec": 6, "geometryChecksEnabled": true, "showAllFormations": false, "unit": "ft", "boxFt": 5 },
+  "dancers": ["Dakota", "Alex", "Casey", "Eli", "Maya", "Avery", "Morgan", "Harper", "Jo", "Finley", "Quinn", "Sam", "Jordan", "Riley", "Kai", "Lee", "Taylor"],
+  "formation": {
+    "name": "Formation 1",
+    "positions": [[0.16,0.15],[0.36,0.15],[0.56,0.15],[0.76,0.15],[0.16,0.35],[0.36,0.35],[0.56,0.35],[0.76,0.35],[0.16,0.55],[0.36,0.55],[0.56,0.55],[0.76,0.55],[0.16,0.75],[0.36,0.75],[0.56,0.75],[0.76,0.75],[0.86,0.75]]
+  }
+}

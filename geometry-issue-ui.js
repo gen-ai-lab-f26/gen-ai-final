@@ -9,7 +9,11 @@
     }));
     issues.forEach((issue) => {
       const formationIndex =
-        issue.kind === "spacing" ? issue.formationIndex : issue.fromFormationIndex;
+        issue.kind === "spacing"
+          ? issue.formationIndex
+          : issue.kind === "sprint"
+            ? issue.toFormationIndex
+            : issue.fromFormationIndex;
       groups[formationIndex]?.issues.push(issue);
     });
     return groups.filter((group) => group.issues.length > 0);

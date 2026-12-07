@@ -66,6 +66,12 @@ The backend uses only Python's standard library. Copy `.env.example` to `.env` a
 `OPENROUTER_API_KEY` there. `OPENROUTER_MODEL` is optional and defaults to
 `openai/gpt-4o-mini`.
 
+The hybrid router is opt-in: `BLOCKR_AI_ROUTING_ENABLED` defaults to `false`.
+When enabled, `OPENROUTER_DEFAULT_MODEL` selects the straightforward-request
+model and `OPENROUTER_ADVANCED_MODEL` selects the advanced-request/fallback
+model; the defaults are GPT-4o mini and `deepseek/deepseek-chat`. With routing
+disabled, the existing `OPENROUTER_MODEL` setting remains in effect.
+
 ```bash
 python3 server.py
 ```
@@ -91,6 +97,11 @@ secrets in the Render dashboard. Do not put their
 values in `render.yaml`, `.env.example`, or Git. The tester passcode is HTTP
 Basic Auth and protects the app and edit API; give it only to invited testers.
 `OPENROUTER_MODEL` defaults to `openai/gpt-4o-mini`.
+
+The hybrid router remains disabled unless `BLOCKR_AI_ROUTING_ENABLED=true` is
+set in the service environment. Configure its model IDs with
+`OPENROUTER_DEFAULT_MODEL` and `OPENROUTER_ADVANCED_MODEL` only after verifying
+the routing benchmark.
 
 Formations are saved in each tester's browser storage, not in Render. Testers
 on separate computers or browser profiles have separate workspaces; data is

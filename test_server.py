@@ -16,9 +16,12 @@ from server import (
     AppHandler,
     EditRequestError,
     ModelResponseError,
+    ModelServiceError,
+    classify_ai_request,
     deterministic_edit_for_instruction,
     parse_model_reply,
     request_model_edit,
+    request_routed_model_edit,
     validate_edit_request,
     validate_model_edit,
     validate_revision_feedback,
@@ -72,6 +75,27 @@ def example_payload():
             },
         },
     }
+
+
+def multi_dancer_state(names=None, count=16):
+    roster_names = names or [f"Dancer {index + 1}" for index in range(count)]
+    state = example_payload()["state"]
+    state["dancers"] = [
+        {
+            "id": f"d{index + 1:02}",
+            "name": name,
+            "color": "--color-dancer-grey",
+        }
+        for index, name in enumerate(roster_names)
+    ]
+    state["formations"][0]["positions"] = {
+        dancer["id"]: {
+            "x": (6 + (index % 4) * 8) / state["stage"]["widthFt"],
+            "y": (5 + (index // 4) * 6) / state["stage"]["depthFt"],
+        }
+        for index, dancer in enumerate(state["dancers"])
+    }
+    return state
 
 
 class MockResponse:
@@ -397,7 +421,7 @@ class EditApiTests(unittest.TestCase):
         self.assertEqual(operation["anchor"], "center")
         self.assertEqual(
             result["explanation"],
-            "Moved 16 of 21 dancers; 5 stayed where they were.",
+            "Arrange the selected dancers in the requested grid.",
         )
 
     def test_even_row_request_is_deterministic_instead_of_trusting_model_explanation(self):
@@ -410,6 +434,407 @@ class EditApiTests(unittest.TestCase):
             result["ops"],
             [{"op": "distribute_rows", "dancers": ["Maya", "Jo"]}],
         )
+
+    def test_live_rotation_prompts_keep_people_as_ring_positions(self):
+        state = multi_dancer_state()
+        cases = (
+            ("Rotate the circle circle counterclockwise 2 people", 2, "counterclockwise"),
+            (" rotate by 6 people", 6, "clockwise"),
+        )
+        for instruction, steps, direction in cases:
+            with self.subTest(instruction=instruction):
+                result = deterministic_edit_for_instruction(state, instruction)
+                self.assertEqual(
+                    result["ops"],
+                    [{
+                        "op": "rotate_ring",
+                        "dancers": "all",
+                        "steps": steps,
+                        "direction": direction,
+                    }],
+                )
+                self.assertEqual(
+                    validate_model_edit(result, state, 0, instruction)["ops"],
+                    result["ops"],
+                )
+
+    def test_rotate_ring_accepts_steps_but_not_degrees(self):
+        state = multi_dancer_state()
+        operation = {
+            "op": "rotate_ring",
+            "dancers": "all",
+            "steps": 2,
+            "direction": "counterclockwise",
+        }
+        result = validate_model_edit(
+            {"ops": [operation], "explanation": "Rotate the ring counterclockwise."},
+            state,
+            0,
+            "Rotate the circle counterclockwise 2 people",
+        )
+        self.assertEqual(result["ops"], [operation])
+        with self.assertRaisesRegex(ModelResponseError, "unsupported parameters"):
+            validate_model_edit(
+                {
+                    "ops": [{**operation, "degrees": 90}],
+                    "explanation": "Rotate the ring.",
+                },
+                state,
+                0,
+                "Rotate the circle counterclockwise 2 people",
+            )
+        with self.assertRaisesRegex(ModelResponseError, "requires the user to request degrees"):
+            validate_model_edit(
+                {
+                    "ops": [{
+                        "op": "rotate",
+                        "dancers": "all",
+                        "degrees": 90,
+                    }],
+                    "explanation": "Rotate the formation.",
+                },
+                state,
+                0,
+                "Rotate the circle counterclockwise 2 people",
+            )
+
+    def test_live_horizontal_spread_requests_are_axis_limited(self):
+        state = multi_dancer_state()
+        for instruction in (
+            "Move them out horizontally",
+            "Move then out horizontally",
+        ):
+            with self.subTest(instruction=instruction):
+                result = deterministic_edit_for_instruction(state, instruction)
+                self.assertEqual(result["ops"][0]["op"], "scale")
+                self.assertEqual(result["ops"][0]["axis"], "x")
+                self.assertEqual(result["ops"][0]["factor"], 1.25)
+                self.assertEqual(
+                    validate_model_edit(result, state, 0, instruction)["ops"],
+                    result["ops"],
+                )
+
+    def test_triangle_prompt_is_not_interpreted_as_a_v(self):
+        names = ["XX"] + [f"Dancer {index}" for index in range(2, 17)]
+        state = multi_dancer_state(names)
+        instruction = "Triangle formation with XX in front"
+        result = deterministic_edit_for_instruction(state, instruction)
+        self.assertEqual(
+            result["ops"],
+            [{
+                "op": "triangle",
+                "dancers": "all",
+                "apex": "downstage",
+                "leader": "XX",
+            }],
+        )
+        self.assertEqual(
+            validate_model_edit(result, state, 0, instruction),
+            result,
+        )
+
+    def test_triangle_operation_validates_apex_and_selected_leader(self):
+        state = multi_dancer_state(["Maya", "Jo", "Eli", "Kai"])
+        instruction = "Make an upstage triangle with Maya at the apex"
+        operation = {
+            "op": "triangle",
+            "dancers": "all",
+            "apex": "upstage",
+            "leader": "Maya",
+        }
+        self.assertEqual(
+            validate_model_edit(
+                {"ops": [operation], "explanation": "Arrange the dancers in a triangle."},
+                state,
+                0,
+                instruction,
+            )["ops"],
+            [operation],
+        )
+        with self.assertRaisesRegex(ModelResponseError, "apex must be downstage or upstage"):
+            validate_model_edit(
+                {
+                    "ops": [{**operation, "apex": "left"}],
+                    "explanation": "Arrange the dancers in a triangle.",
+                },
+                state,
+                0,
+                instruction,
+            )
+        with self.assertRaisesRegex(ModelResponseError, "leader must name a roster dancer"):
+            validate_model_edit(
+                {
+                    "ops": [{**operation, "leader": "Unknown"}],
+                    "explanation": "Arrange the dancers in a triangle.",
+                },
+                state,
+                0,
+                instruction,
+            )
+
+    def test_arbitrary_row_counts_are_preserved_in_layout_plans(self):
+        state = multi_dancer_state()
+        cases = (
+            ("Can you put them in three lines", 3),
+            ("Make 5 rows", 5),
+            ("Make 6 rows", 6),
+        )
+        for instruction, requested_rows in cases:
+            with self.subTest(instruction=instruction):
+                result = deterministic_edit_for_instruction(state, instruction)
+                self.assertEqual(result["ops"][0]["kind"], "rows")
+                self.assertEqual(result["ops"][0]["rows"], requested_rows)
+                self.assertEqual(
+                    validate_model_edit(result, state, 0, instruction)["ops"],
+                    result["ops"],
+                )
+
+    def test_named_dancers_are_locked_to_front_of_requested_columns(self):
+        names = ["x", "y", "z", "h"] + [
+            f"Dancer {index}" for index in range(5, 17)
+        ]
+        state = multi_dancer_state(names)
+        instruction = "Can you make 4 columns with  x, y, ,z, and h in the front"
+        result = deterministic_edit_for_instruction(state, instruction)
+        operation = result["ops"][0]
+        self.assertEqual((operation["kind"], operation["cols"]), ("columns", 4))
+        self.assertEqual(
+            operation["leaders"],
+            ["x", "y", "z", "h"],
+        )
+        self.assertEqual(
+            validate_model_edit(result, state, 0, instruction)["ops"],
+            result["ops"],
+        )
+        reversed_instruction = (
+            "Can you make 4 columns with h, z, y and x in the front"
+        )
+        reversed_result = deterministic_edit_for_instruction(
+            state, reversed_instruction
+        )
+        self.assertEqual(
+            reversed_result["ops"][0]["leaders"],
+            ["h", "z", "y", "x"],
+        )
+
+    def test_layout_leaders_must_be_distinct_known_names_and_fit_the_lines(self):
+        state = multi_dancer_state(["Maya", "Jo", "Eli", "Kai"] + [
+            f"Dancer {index}" for index in range(5, 17)
+        ])
+        base_operation = {
+            "op": "layout",
+            "kind": "columns",
+            "dancers": "all",
+            "cols": 4,
+        }
+        for leaders in (
+            ["Maya", "Maya"],
+            ["Maya", "Unknown"],
+            ["Maya", "Jo", "Eli", "Kai", "Dancer 5"],
+        ):
+            with self.subTest(leaders=leaders):
+                with self.assertRaises(ModelResponseError):
+                    validate_model_edit(
+                        {
+                            "ops": [{**base_operation, "leaders": leaders}],
+                            "explanation": "Place the named dancers at the front.",
+                        },
+                        state,
+                        0,
+                    )
+
+    def test_columns_closer_to_center_are_horizontal_only(self):
+        state = multi_dancer_state()
+        instruction = "Can you bring the columns closer to the center"
+        result = deterministic_edit_for_instruction(state, instruction)
+        self.assertEqual(
+            result["ops"],
+            [{
+                "op": "scale",
+                "dancers": "all",
+                "factor": 0.8,
+                "about": "stage center",
+                "axis": "x",
+            }],
+        )
+        self.assertEqual(
+            validate_model_edit(result, state, 0, instruction)["ops"],
+            result["ops"],
+        )
+
+    def test_more_space_between_columns_scales_only_x_about_the_formation_center(self):
+        state = multi_dancer_state()
+        result = deterministic_edit_for_instruction(
+            state, "Make more space between columns"
+        )
+        self.assertEqual(
+            result["ops"],
+            [{
+                "op": "scale",
+                "dancers": "all",
+                "factor": 1.25,
+                "about": "centroid",
+                "axis": "x",
+            }],
+        )
+        self.assertEqual(
+            validate_model_edit(result, state, 0, "Make more space between columns")["ops"],
+            result["ops"],
+        )
+
+    def test_scale_and_compact_accept_all_three_axis_values(self):
+        state = multi_dancer_state()
+        for operation in ("scale", "compact"):
+            for axis in ("x", "y", "both"):
+                with self.subTest(operation=operation, axis=axis):
+                    plan = (
+                        {"op": "scale", "dancers": "all", "factor": 1.1, "axis": axis}
+                        if operation == "scale"
+                        else {"op": "compact", "dancers": "all", "axis": axis}
+                    )
+                    self.assertEqual(
+                        validate_model_edit(
+                            {"ops": [plan], "explanation": "Adjust the formation."},
+                            state,
+                            0,
+                            "Make the formation more compact.",
+                        )["ops"],
+                        [plan],
+                    )
+
+    def test_windows_requests_select_centered_staggered_rows(self):
+        state = multi_dancer_state()
+        cases = (
+            ("Create 2 rows with windows", 2, None),
+            ("Make windows between the rows", 4, {"rowCount": 4}),
+            ("Create 3 rows with windows", 3, None),
+        )
+        for instruction, rows, layout_context in cases:
+            with self.subTest(instruction=instruction):
+                result = deterministic_edit_for_instruction(
+                    state,
+                    instruction,
+                    layout_context,
+                )
+                self.assertEqual(
+                    result["ops"],
+                    [{
+                        "op": "layout",
+                        "kind": "windows",
+                        "dancers": "all",
+                        "rows": rows,
+                        "anchor": "center",
+                        "extent": "current",
+                    }],
+                )
+                self.assertEqual(
+                    validate_model_edit(result, state, 0, instruction)["ops"],
+                    result["ops"],
+                )
+
+    def test_windows_layout_validation_requires_two_or_more_rows(self):
+        state = multi_dancer_state()
+        operation = {
+            "op": "layout",
+            "kind": "windows",
+            "dancers": "all",
+            "rows": 2,
+        }
+        self.assertEqual(
+            validate_model_edit(
+                {"ops": [operation], "explanation": "Arrange staggered rows."},
+                state,
+                0,
+                "Create rows with windows",
+            )["ops"],
+            [operation],
+        )
+        with self.assertRaisesRegex(ModelResponseError, "windows layout needs rows from 2"):
+            validate_model_edit(
+                {
+                    "ops": [{**operation, "rows": 1}],
+                    "explanation": "Arrange staggered rows.",
+                },
+                state,
+                0,
+                "Create rows with windows",
+            )
+
+    def test_diagonal_prompts_select_evenly_distributed_diagonal_lines(self):
+        state = multi_dancer_state()
+        cases = (
+            ("Create a diagonal line", 1, "downstage_right"),
+            ("Arrange everyone in a diagonal", 1, "downstage_right"),
+            ("Make 3 parallel diagonal lines", 3, "downstage_right"),
+            ("Create a diagonal line toward upstage right", 1, "downstage_left"),
+        )
+        for instruction, lines, direction in cases:
+            with self.subTest(instruction=instruction):
+                result = deterministic_edit_for_instruction(state, instruction)
+                self.assertEqual(
+                    result["ops"],
+                    [{
+                        "op": "diagonal_lines",
+                        "dancers": "all",
+                        "lines": lines,
+                        "direction": direction,
+                    }],
+                )
+                self.assertEqual(
+                    validate_model_edit(result, state, 0, instruction)["ops"],
+                    result["ops"],
+                )
+
+    def test_diagonal_line_validation_rejects_unsafe_counts_and_directions(self):
+        state = multi_dancer_state()
+        base = {"op": "diagonal_lines", "dancers": "all", "lines": 3}
+        with self.assertRaisesRegex(ModelResponseError, "at least two selected dancers per line"):
+            validate_model_edit(
+                {"ops": [{**base, "lines": 9}], "explanation": "Arrange the lines."},
+                state,
+                0,
+                "Make parallel diagonal lines",
+            )
+        with self.assertRaisesRegex(ModelResponseError, "diagonal direction must be"):
+            validate_model_edit(
+                {
+                    "ops": [{**base, "direction": "raw_coordinates"}],
+                    "explanation": "Arrange the lines.",
+                },
+                state,
+                0,
+                "Make parallel diagonal lines",
+            )
+
+    def test_row_count_above_roster_is_a_no_op_refusal(self):
+        for instruction in ("Put them in 18 rows", "Make 18 rows of 1"):
+            with self.subTest(instruction=instruction):
+                result = deterministic_edit_for_instruction(
+                    multi_dancer_state(), instruction
+                )
+                self.assertEqual(result["ops"], [])
+                self.assertIn("more rows than there are dancers", result["message"])
+
+    def test_numeric_spacing_claims_are_rejected_for_geometry_measurement(self):
+        state = multi_dancer_state()
+        with self.assertRaisesRegex(ModelResponseError, "Numeric claims must come"):
+            validate_model_edit(
+                {
+                    "ops": [{"op": "distribute_columns", "dancers": "all"}],
+                    "explanation": "Column gaps are 3ft.",
+                },
+                state,
+                0,
+            )
+
+    def test_numeric_model_messages_are_rejected(self):
+        state = multi_dancer_state()
+        with self.assertRaisesRegex(ModelResponseError, "Numeric claims must come"):
+            validate_model_edit(
+                {"ops": [], "message": "I cannot make five rows."},
+                state,
+                0,
+            )
 
     def test_front_row_spread_uses_group_scale(self):
         state = example_payload()["state"]
@@ -462,6 +887,9 @@ class EditApiTests(unittest.TestCase):
 
     def test_composed_geometric_plan_and_revision_feedback_are_validated(self):
         payload = example_payload()
+        payload["instruction"] = (
+            "make each line staggered horizontally and rotate 5 degrees"
+        )
         operations = [
             {
                 "op": "stagger_rows",
@@ -503,6 +931,7 @@ class EditApiTests(unittest.TestCase):
 
     def test_revision_feedback_is_included_in_model_context(self):
         payload = example_payload()
+        payload["instruction"] = "rotate 90 degrees"
         feedback = {
             "plan": [{
                 "op": "rotate",
@@ -867,12 +1296,29 @@ class EditApiTests(unittest.TestCase):
         self.assertIn('"op":"remove_dancers","dancers":["Jo"]', system_prompt)
         self.assertIn('"op":"remove_dancers","dancers":["Alex"]', system_prompt)
         self.assertIn('"op":"double_v","dancers":"all"', system_prompt)
+        self.assertIn('"op":"triangle","dancers":"all"', system_prompt)
+        self.assertIn("triangle(dancers, apex=downstage, leader?)", system_prompt)
         self.assertIn('"region":"upstage"', system_prompt)
         self.assertIn('"op":"rings","dancers":"all","count":2', system_prompt)
         self.assertIn('"op":"add_dancers","count":4', system_prompt)
         self.assertIn('"op":"set_color","dancers":"back row"', system_prompt)
         self.assertIn('"make the lines (horizontal) staggered"', system_prompt)
         self.assertIn('"op":"stagger_rows","dancers":"all","offsetFt":2', system_prompt)
+        self.assertIn('"leaders":["Maya","Jo","Eli","Kai"]', system_prompt)
+        self.assertIn('"kind":"rows","rows":5', system_prompt)
+        self.assertIn(
+            "Keep explanation and message free of digits and number words",
+            system_prompt,
+        )
+        self.assertIn('"Create 2 rows with windows"', system_prompt)
+        self.assertIn(
+            '"kind":"windows","dancers":"all","rows":2',
+            system_prompt,
+        )
+        self.assertIn("windows requires rows from 2 to the selected dancer count", system_prompt)
+        self.assertIn("line up with gaps in adjacent rows", system_prompt)
+        self.assertIn('"op":"diagonal_lines","dancers":"all","lines":3', system_prompt)
+        self.assertIn("downstage_right or downstage_left", system_prompt)
         self.assertIn(
             "Do not refuse a requested layout only because dancer spacing may fall below minimum",
             system_prompt,
@@ -911,6 +1357,213 @@ class EditApiTests(unittest.TestCase):
             raised.exception.usage,
             {"cost": 0.002, "prompt_tokens": 20, "completion_tokens": 4},
         )
+
+    def test_router_keeps_straightforward_edits_on_default_model(self):
+        payload = example_payload()
+        self.assertEqual(
+            classify_ai_request("Make a V"),
+            "straightforward_request",
+        )
+        self.assertEqual(
+            classify_ai_request("Move Maya 3 feet stage left"),
+            "straightforward_request",
+        )
+        result = request_routed_model_edit(
+            payload,
+            "test-key",
+            routing_enabled=True,
+            open_url=lambda request, timeout: MockResponse({
+                "choices": [{
+                    "message": {
+                        "content": '{"ops":[{"op":"swap","a":"Maya","b":"Jo"}],'
+                        '"explanation":"Swap."}'
+                    }
+                }],
+                "usage": {"cost": 0.001, "prompt_tokens": 10, "completion_tokens": 4},
+            }),
+        )
+        self.assertEqual(result["routing"]["initial_model"], "openai/gpt-4o-mini")
+        self.assertEqual(result["routing"]["model"], "openai/gpt-4o-mini")
+        self.assertEqual(result["routing"]["reason"], "straightforward_request")
+        self.assertFalse(result["routing"]["fallback_used"])
+        self.assertTrue(result["routing"]["success"])
+        self.assertEqual(result["usage"]["cost"], 0.001)
+
+    def test_router_sends_abstract_nested_and_multi_step_requests_to_advanced_model(self):
+        self.assertEqual(
+            classify_ai_request("make each line staggered horizontally"),
+            "abstract_request",
+        )
+        self.assertEqual(classify_ai_request("make a nested formation"), "nested_formation")
+        self.assertEqual(
+            classify_ai_request("five dancers on each side and a leader in front"),
+            "complex_formation",
+        )
+        self.assertEqual(classify_ai_request("make it look better"), "abstract_request")
+        self.assertEqual(
+            classify_ai_request("make a V and move it upstage"),
+            "multi_step_request",
+        )
+        self.assertEqual(
+            classify_ai_request("straighten the diagonals and space everyone evenly"),
+            "multi_step_request",
+        )
+        self.assertEqual(
+            classify_ai_request(
+                "make a V",
+                {"plan": [], "failure": "The geometry check failed."},
+            ),
+            "geometry_revision",
+        )
+        payload = example_payload()
+        payload["instruction"] = "make each line staggered horizontally"
+        request_models = []
+
+        def fake_open_url(request, timeout):
+            provider_payload = json.loads(request.data)
+            request_models.append(provider_payload["model"])
+            return MockResponse({
+                "choices": [{
+                    "message": {
+                        "content": '{"ops":[{"op":"stagger_rows","dancers":"all",'
+                        '"offsetFt":2,"direction":"stage_right"}],"explanation":"Stagger."}'
+                    }
+                }]
+            })
+
+        result = request_routed_model_edit(
+            payload,
+            "test-key",
+            routing_enabled=True,
+            open_url=fake_open_url,
+        )
+        self.assertEqual(request_models, ["deepseek/deepseek-chat"])
+        self.assertEqual(result["routing"]["reason"], "abstract_request")
+        self.assertEqual(result["routing"]["initial_model"], "deepseek/deepseek-chat")
+
+    def test_disabled_router_preserves_legacy_model_and_has_no_fallback(self):
+        payload = example_payload()
+        models = []
+
+        def fake_open_url(request, timeout):
+            models.append(json.loads(request.data)["model"])
+            return MockResponse({"choices": [{"message": {"content": '{"ops": }'}}]})
+
+        with redirect_stdout(io.StringIO()), self.assertRaises(ModelResponseError) as raised:
+            request_routed_model_edit(
+                payload,
+                "test-key",
+                default_model="legacy/configured-model",
+                routing_enabled=False,
+                open_url=fake_open_url,
+            )
+        self.assertEqual(models, ["legacy/configured-model"] * 2)
+        self.assertEqual(raised.exception.routing["reason"], "routing_disabled")
+        self.assertFalse(raised.exception.routing["fallback_used"])
+        self.assertFalse(raised.exception.routing["success"])
+
+    def test_invalid_default_reply_gets_one_validated_advanced_fallback_and_aggregates_cost(self):
+        payload = example_payload()
+        requests = []
+        replies = [
+            '{"ops": }',
+            '{"ops": }',
+            '{"ops":[{"op":"swap","a":"Maya","b":"Jo"}],"explanation":"Swap."}',
+        ]
+
+        def fake_open_url(request, timeout):
+            body = json.loads(request.data)
+            requests.append(body)
+            index = len(requests) - 1
+            return MockResponse({
+                "choices": [{"message": {"content": replies[index]}}],
+                "usage": {
+                    "cost": 0.001 * (index + 1),
+                    "prompt_tokens": 10 * (index + 1),
+                    "completion_tokens": 2 * (index + 1),
+                },
+            })
+
+        with redirect_stdout(io.StringIO()):
+            result = request_routed_model_edit(
+                payload,
+                "test-key",
+                routing_enabled=True,
+                open_url=fake_open_url,
+            )
+        self.assertEqual(
+            [request["model"] for request in requests],
+            [
+                "openai/gpt-4o-mini",
+                "openai/gpt-4o-mini",
+                "deepseek/deepseek-chat",
+            ],
+        )
+        self.assertEqual(result["ops"][0]["op"], "swap")
+        self.assertEqual(result["usage"]["cost"], 0.006)
+        self.assertEqual(result["usage"]["prompt_tokens"], 60)
+        self.assertEqual(result["usage"]["completion_tokens"], 12)
+        self.assertEqual(result["routing"]["models_attempted"], [
+            "openai/gpt-4o-mini",
+            "deepseek/deepseek-chat",
+        ])
+        self.assertTrue(result["routing"]["fallback_used"])
+        self.assertEqual(result["routing"]["fallback_reason"], "invalid_response")
+        self.assertEqual(result["routing"]["model"], "deepseek/deepseek-chat")
+        self.assertTrue(result["routing"]["success"])
+
+    def test_invalid_fallback_response_fails_after_one_provider_attempt(self):
+        payload = example_payload()
+        request_models = []
+
+        def fake_open_url(request, timeout):
+            request_models.append(json.loads(request.data)["model"])
+            return MockResponse({
+                "choices": [{"message": {"content": '{"ops": }'}}],
+                "usage": {"cost": 0.001, "prompt_tokens": 10, "completion_tokens": 2},
+            })
+
+        with redirect_stdout(io.StringIO()), self.assertRaises(ModelResponseError) as raised:
+            request_routed_model_edit(
+                payload,
+                "test-key",
+                routing_enabled=True,
+                open_url=fake_open_url,
+            )
+        self.assertEqual(
+            request_models,
+            [
+                "openai/gpt-4o-mini",
+                "openai/gpt-4o-mini",
+                "deepseek/deepseek-chat",
+            ],
+        )
+        self.assertEqual(raised.exception.usage["cost"], 0.003)
+        self.assertTrue(raised.exception.routing["fallback_used"])
+        self.assertFalse(raised.exception.routing["success"])
+        self.assertEqual(
+            raised.exception.routing["models_attempted"],
+            ["openai/gpt-4o-mini", "deepseek/deepseek-chat"],
+        )
+
+    def test_service_failure_does_not_trigger_model_fallback(self):
+        payload = example_payload()
+        request_models = []
+
+        def fake_open_url(request, timeout):
+            request_models.append(json.loads(request.data)["model"])
+            raise HTTPError(request.full_url, 503, "Unavailable", {}, io.BytesIO(b""))
+
+        with self.assertRaises(ModelServiceError) as raised:
+            request_routed_model_edit(
+                payload,
+                "test-key",
+                routing_enabled=True,
+                open_url=fake_open_url,
+            )
+        self.assertEqual(request_models, ["openai/gpt-4o-mini"])
+        self.assertFalse(raised.exception.routing["fallback_used"])
+        self.assertFalse(raised.exception.routing["success"])
 
     def test_model_reply_with_fences_is_logged_and_validated(self):
         payload = example_payload()
@@ -952,6 +1605,60 @@ class EditApiTests(unittest.TestCase):
         self.assertEqual(requests[1]["messages"][-2]["content"], replies[0])
         self.assertIn("unknown op", requests[1]["messages"][-1]["content"])
         self.assertIn("[AI model validation error, attempt 1]", output.getvalue())
+
+    def test_numeric_claim_retry_keeps_counts_out_of_explanation(self):
+        payload = example_payload()
+        payload["instruction"] = "rotate the circle clockwise 2 people"
+        replies = [
+            '{"ops":[{"op":"rotate_ring","dancers":"all","steps":2,'
+            '"direction":"clockwise"}],"explanation":"Rotate the ring clockwise 2 positions."}',
+            '{"ops":[{"op":"rotate_ring","dancers":"all","steps":2,'
+            '"direction":"clockwise"}],"explanation":"Here is a preview of the requested change."}',
+        ]
+        requests = []
+
+        def fake_open_url(request, timeout):
+            requests.append(json.loads(request.data))
+            content = replies[len(requests) - 1]
+            return MockResponse({"choices": [{"message": {"content": content}}]})
+
+        with redirect_stdout(io.StringIO()):
+            result = request_model_edit(
+                payload,
+                "test-key",
+                open_url=fake_open_url,
+            )
+
+        self.assertEqual(len(requests), 2)
+        self.assertEqual(result["ops"][0]["op"], "rotate_ring")
+        correction = requests[1]["messages"][-1]["content"]
+        self.assertIn('set "explanation" exactly to', correction)
+        self.assertEqual(
+            result["explanation"],
+            "Here is a preview of the requested change.",
+        )
+
+    def test_final_validation_failure_preserves_reason_and_does_not_log_api_key(self):
+        payload = example_payload()
+        raw_reply = '{"ops":[{"op":"teleport"}],"explanation":"Move."}'
+        calls = 0
+
+        def fake_open_url(_request, timeout):
+            self.assertEqual(timeout, 60)
+            nonlocal calls
+            calls += 1
+            return MockResponse({"choices": [{"message": {"content": raw_reply}}]})
+
+        output = io.StringIO()
+        with redirect_stdout(output):
+            with self.assertRaisesRegex(ModelResponseError, "unknown op"):
+                request_model_edit(payload, "secret-test-key", open_url=fake_open_url)
+
+        self.assertEqual(calls, 2)
+        logs = output.getvalue()
+        self.assertIn(json.dumps(raw_reply), logs)
+        self.assertIn("unknown op", logs)
+        self.assertNotIn("secret-test-key", logs)
 
     def test_provider_usage_is_aggregated_across_corrective_retry(self):
         payload = example_payload()
@@ -1079,6 +1786,109 @@ class EditApiTests(unittest.TestCase):
                 logs.append(output.getvalue())
         self.assertIn("[AI edit request]", "".join(logs))
         self.assertIn("[AI edit source=deterministic ops]", "".join(logs))
+
+    def test_api_edit_windows_request_returns_operation_without_model_call(self):
+        payload = example_payload()
+        payload["instruction"] = "Create 2 rows with windows"
+        body = json.dumps(payload).encode("utf-8")
+        handler = object.__new__(AppHandler)
+        handler.path = "/api/edit"
+        handler.headers = {"Content-Length": str(len(body))}
+        handler.rfile = io.BytesIO(body)
+        handler.require_access = lambda: True
+        responses = []
+        handler.send_json = lambda status, data: responses.append((status, data))
+
+        with patch("server.request_routed_model_edit") as routed:
+            handler.do_POST()
+
+        self.assertEqual(responses[0][0], 200)
+        self.assertEqual(responses[0][1]["ops"][0]["kind"], "windows")
+        self.assertEqual(responses[0][1]["ops"][0]["rows"], 2)
+        self.assertEqual(responses[0][1]["source"], "deterministic")
+        routed.assert_not_called()
+
+    def test_api_edit_returns_and_logs_server_side_routing_metadata(self):
+        payload = example_payload()
+        payload["instruction"] = "make each line staggered horizontally"
+        routing = {
+            "initial_model": "openai/gpt-4o-mini",
+            "model": "deepseek/deepseek-chat",
+            "reason": "abstract_request",
+            "models_attempted": [
+                "openai/gpt-4o-mini",
+                "deepseek/deepseek-chat",
+            ],
+            "fallback_used": True,
+            "fallback_reason": "invalid_response",
+            "latency_ms": 150.0,
+            "success": True,
+        }
+        routed_result = {
+            "ops": [{
+                "op": "stagger_rows",
+                "dancers": "all",
+                "offsetFt": 2,
+                "direction": "stage_right",
+            }],
+            "explanation": "Stagger the rows.",
+            "usage": {"cost": 0.003, "prompt_tokens": 30, "completion_tokens": 10},
+            "routing": routing,
+        }
+        body = json.dumps(payload).encode("utf-8")
+        handler = object.__new__(AppHandler)
+        handler.path = "/api/edit"
+        handler.headers = {"Content-Length": str(len(body))}
+        handler.rfile = io.BytesIO(body)
+        handler.require_access = lambda: True
+        responses = []
+        handler.send_json = lambda status, data: responses.append((status, data))
+
+        with patch.dict(
+            os.environ,
+            {
+                "OPENROUTER_API_KEY": "test-key",
+                "OPENROUTER_MODEL": "legacy/model",
+                "OPENROUTER_DEFAULT_MODEL": "configured/default",
+                "OPENROUTER_ADVANCED_MODEL": "configured/advanced",
+                "BLOCKR_AI_ROUTING_ENABLED": "true",
+            },
+        ), patch("server.request_routed_model_edit", return_value=routed_result) as routed, \
+            redirect_stdout(io.StringIO()) as output:
+            handler.do_POST()
+
+        self.assertEqual(responses, [(200, {
+            **routed_result,
+            "source": "model",
+        })])
+        self.assertEqual(routed.call_args.kwargs["default_model"], "configured/default")
+        self.assertEqual(routed.call_args.kwargs["advanced_model"], "configured/advanced")
+        self.assertTrue(routed.call_args.kwargs["routing_enabled"])
+        self.assertIn('"fallback_used": true', output.getvalue())
+        self.assertIn('"cost": 0.003', output.getvalue())
+
+    def test_api_edit_returns_specific_validation_failure_without_generic_format_error(self):
+        payload = example_payload()
+        payload["instruction"] = "make each line staggered horizontally"
+        body = json.dumps(payload).encode("utf-8")
+        handler = object.__new__(AppHandler)
+        handler.path = "/api/edit"
+        handler.headers = {"Content-Length": str(len(body))}
+        handler.rfile = io.BytesIO(body)
+        handler.require_access = lambda: True
+        responses = []
+        handler.send_json = lambda status, data: responses.append((status, data))
+
+        with patch.dict(os.environ, {"OPENROUTER_API_KEY": "test-key"}), patch(
+            "server.request_routed_model_edit",
+            side_effect=ModelResponseError("Operation 1 uses unknown op 'teleport'."),
+        ):
+            handler.do_POST()
+
+        self.assertEqual(responses, [(502, {
+            "ops": [],
+            "message": "Operation 1 uses unknown op 'teleport'.",
+        })])
 
     def test_json_mode_unsupported_falls_back_without_response_format(self):
         payload = example_payload()

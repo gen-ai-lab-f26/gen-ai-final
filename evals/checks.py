@@ -203,6 +203,76 @@ def _check_diamond(points):
     )
 
 
+def _line_geometry(points):
+    values = list(points.values())
+    if len(values) < 2:
+        return None
+    first, second = max(
+        (
+            (first, second)
+            for index, first in enumerate(values)
+            for second in values[index + 1:]
+        ),
+        key=lambda pair: math.dist(*pair),
+    )
+    dx, dy = second[0] - first[0], second[1] - first[1]
+    length = math.hypot(dx, dy)
+    if length <= 1e-9:
+        return None
+    direction = (dx / length, dy / length)
+    projections = sorted(
+        (point[0] - first[0]) * direction[0]
+        + (point[1] - first[1]) * direction[1]
+        for point in values
+    )
+    residuals = [
+        abs(
+            (point[0] - first[0]) * -direction[1]
+            + (point[1] - first[1]) * direction[0]
+        )
+        for point in values
+    ]
+    gaps = [
+        right - left for left, right in zip(projections, projections[1:])
+    ]
+    return direction, max(residuals), gaps
+
+
+def _principal_line_axis(points):
+    center_x, center_y = _centroid(points)
+    values = list(points.values())
+    covariance_xx = sum((x - center_x) ** 2 for x, _ in values)
+    covariance_yy = sum((y - center_y) ** 2 for _, y in values)
+    covariance_xy = sum(
+        (x - center_x) * (y - center_y) for x, y in values
+    )
+    angle = 0.5 * math.atan2(
+        2 * covariance_xy, covariance_xx - covariance_yy
+    )
+    direction = (math.cos(angle), math.sin(angle))
+    if direction[0] < 0:
+        direction = (-direction[0], -direction[1])
+    return direction
+
+
+def _parallel_line_groups(points, direction, tolerance_ft):
+    normal = (-direction[1], direction[0])
+    projected = sorted(
+        (
+            point[0] * normal[0] + point[1] * normal[1],
+            name,
+            point,
+        )
+        for name, point in points.items()
+    )
+    groups = []
+    for offset, name, point in projected:
+        if not groups or offset - groups[-1]["anchor"] > tolerance_ft:
+            groups.append({"anchor": offset, "members": []})
+        groups[-1]["members"].append((name, point))
+    return groups
+
+
 def _failures_for_check(check, before_state, after_state, outcome, message):
     kind = check["type"]
     before = _positions(before_state)
@@ -276,6 +346,145 @@ def _failures_for_check(check, before_state, after_state, outcome, message):
                 "V-arm gaps differ by more than tolerance."
             )
         return []
+    if kind == "windows":
+        tolerance = check.get("toleranceFt", 0.2)
+        rows = _row_groups(after)
+        if len(rows) != check["rows"]:
+            return fail(f"expected {check['rows']} rows, got {len(rows)}.")
+        for previous, current in zip(rows, rows[1:]):
+            previous_x = sorted(point[0] for _, point in previous["members"])
+            current_x = sorted(point[0] for _, point in current["members"])
+            previous_spacing = median(
+                right - left
+                for left, right in zip(previous_x, previous_x[1:])
+            )
+            current_spacing = median(
+                right - left
+                for left, right in zip(current_x, current_x[1:])
+            )
+            spacing = median([previous_spacing, current_spacing])
+            if spacing <= 0:
+                return fail("rows need positive horizontal dancer spacing.")
+            phase = (current_x[0] - previous_x[0]) % spacing
+            if abs(phase - spacing / 2) > tolerance:
+                return fail("adjacent rows are not offset by half a dancer spacing.")
+        if not _equal_gaps(rows, 0, tolerance):
+            return fail("gaps within rows differ by more than tolerance.")
+        row_gaps = [
+            right - left
+            for row in rows
+            for left, right in zip(
+                *(
+                    [sorted(point[0] for _, point in row["members"])[:-1],
+                     sorted(point[0] for _, point in row["members"])[1:]]
+                )
+            )
+        ]
+        if not row_gaps:
+            return fail("rows need at least two dancers to check window spacing.")
+        spacing = median(row_gaps)
+        if max(row_gaps) - min(row_gaps) > tolerance:
+            return fail("horizontal dancer spacing differs between rows.")
+        center = _centroid(after)
+        if math.dist(center, (width / 2, depth / 2)) > 1:
+            return fail("formation centroid is more than 1 ft from stage center.")
+        return []
+    if kind == "diagonal_lines":
+        tolerance = check.get("toleranceFt", 0.2)
+        direction = _principal_line_axis(after)
+        if min(abs(direction[0]), abs(direction[1])) < 0.2:
+            return fail("line direction is horizontal or vertical, not diagonal.")
+        groups = _parallel_line_groups(after, direction, 0.75)
+        expected_lines = check["lines"]
+        if len(groups) != expected_lines:
+            return fail(f"expected {expected_lines} diagonal lines, got {len(groups)}.")
+        line_sizes = [len(group["members"]) for group in groups]
+        if max(line_sizes) - min(line_sizes) > 1:
+            return fail("dancers are not distributed evenly across the diagonal lines.")
+        line_directions = []
+        for index, group in enumerate(groups, 1):
+            line = dict(group["members"])
+            geometry = _line_geometry(line)
+            if geometry is None:
+                return fail(f"diagonal line {index} has fewer than two dancers.")
+            line_direction, residual, gaps = geometry
+            if residual > tolerance:
+                return fail(f"diagonal line {index} is not straight within tolerance.")
+            if gaps and max(gaps) - min(gaps) > tolerance:
+                return fail(f"diagonal line {index} has uneven dancer spacing.")
+            if check.get("direction") == "downstage_right" and (
+                line_direction[0] * line_direction[1] <= 0
+            ):
+                return fail(f"diagonal line {index} runs in the wrong direction.")
+            if check.get("direction") == "downstage_left" and (
+                line_direction[0] * line_direction[1] >= 0
+            ):
+                return fail(f"diagonal line {index} runs in the wrong direction.")
+            line_directions.append(line_direction)
+        if len(line_directions) > 1 and any(
+            abs(
+                first[0] * second[1] - first[1] * second[0]
+            ) > 0.03
+            for index, first in enumerate(line_directions)
+            for second in line_directions[index + 1:]
+        ):
+            return fail("diagonal lines are not parallel.")
+        offsets = [group["anchor"] for group in groups]
+        line_gaps = [right - left for left, right in zip(offsets, offsets[1:])]
+        if line_gaps and max(line_gaps) - min(line_gaps) > tolerance:
+            return fail("parallel diagonal lines are not evenly spaced.")
+        if check.get("centered"):
+            center = _centroid(after)
+            if math.dist(center, (width / 2, depth / 2)) > 1:
+                return fail("formation centroid is more than 1 ft from stage center.")
+        return []
+    if kind == "rotate_steps":
+        if not before or set(before) != set(after):
+            return fail("rotation changed the dancer set.")
+        selected = check.get("dancers", list(before))
+        if len(selected) < 3 or any(name not in before for name in selected):
+            return fail("rotation needs a valid ring of at least three dancers.")
+        center = _centroid({name: before[name] for name in selected})
+        ordered = sorted(
+            selected,
+            key=lambda name: math.atan2(
+                before[name][1] - center[1],
+                before[name][0] - center[0],
+            ),
+        )
+        offset = check["steps"] * (
+            1 if check.get("direction") == "clockwise" else -1
+        )
+        for index, name in enumerate(ordered):
+            expected = before[ordered[(index + offset) % len(ordered)]]
+            if math.dist(after[name], expected) > check.get("toleranceFt", 0.1):
+                return fail(
+                    f"{name} did not move exactly {check['steps']} ring positions "
+                    f"{check['direction']}."
+                )
+        return []
+    if kind == "leaders_front":
+        orientation = check.get("orientation")
+        groups = (
+            _column_groups(after)
+            if orientation == "columns"
+            else _row_groups(after)
+            if orientation == "rows"
+            else []
+        )
+        leaders = check.get("leaders", [])
+        if not groups or len(groups) != len(leaders):
+            return fail(
+                f"expected one named leader for each {orientation[:-1] if orientation else 'formation'}."
+            )
+        for leader, group in zip(leaders, groups):
+            names_in_group = {name for name, _point in group["members"]}
+            if leader not in names_in_group:
+                return fail(f"{leader} is not in the expected {orientation[:-1]}.")
+            leader_y = after[leader][1]
+            if abs(leader_y - max(point[1] for _name, point in group["members"])) > 0.1:
+                return fail(f"{leader} is not at the front of its {orientation[:-1]}.")
+        return []
     if kind == "layout":
         layout = check["kind"]
         if layout in {"grid", "rows"}:
@@ -290,6 +499,33 @@ def _failures_for_check(check, before_state, after_state, outcome, message):
                 center = _centroid(after)
                 if math.dist(center, (width / 2, depth / 2)) > 1:
                     return fail("formation centroid is more than 1 ft from stage center.")
+            if check.get("row_sizes") is not None:
+                sizes = [len(row["members"]) for row in rows]
+                if sizes != check["row_sizes"]:
+                    return fail(
+                        f"expected row sizes {check['row_sizes']}, got {sizes}."
+                    )
+            if check.get("center_each_row"):
+                formation_center_x = _centroid(after)[0]
+                off_center = [
+                    index + 1
+                    for index, row in enumerate(rows)
+                    if abs(
+                        sum(point[0] for _name, point in row["members"])
+                        / len(row["members"])
+                        - formation_center_x
+                    ) > 0.1
+                ]
+                if off_center:
+                    return fail(
+                        f"rows are not horizontally centered: {off_center}."
+                    )
+        elif layout == "columns":
+            columns = _column_groups(after)
+            if check.get("columns") is not None and len(columns) != check["columns"]:
+                return fail(
+                    f"expected {check['columns']} columns, got {len(columns)}."
+                )
         elif layout == "line":
             rows = _row_groups(after)
             columns = _column_groups(after)
@@ -305,6 +541,57 @@ def _failures_for_check(check, before_state, after_state, outcome, message):
             ok, detail = _check_x(after)
             return [] if ok else fail(detail)
         return []
+    if kind == "axis_only":
+        if not before or set(before) != set(after):
+            return fail("axis transform changed the dancer set.")
+        axis = check["axis"]
+        other_axis = 1 if axis == "x" else 0
+        tolerance = check.get("toleranceFt", 0.1)
+        if axis not in {"x", "y"}:
+            return fail(f"unsupported axis {axis}.")
+        if any(
+            abs(after[name][other_axis] - before[name][other_axis]) > tolerance
+            for name in before
+        ):
+            return fail(f"the {('y' if axis == 'x' else 'x')} coordinates changed.")
+        before_values = [point[0 if axis == "x" else 1] for point in before.values()]
+        after_values = [point[0 if axis == "x" else 1] for point in after.values()]
+        before_span = max(before_values) - min(before_values)
+        after_span = max(after_values) - min(after_values)
+        if check.get("change") == "expand" and after_span <= before_span + 0.05:
+            return fail(f"{axis} spread did not increase.")
+        if check.get("change") == "contract_center":
+            center = width / 2 if axis == "x" else depth / 2
+            before_distance = sum(abs(value - center) for value in before_values)
+            after_distance = sum(abs(value - center) for value in after_values)
+            if after_distance >= before_distance - 0.05:
+                return fail(f"{axis} positions did not move closer to stage center.")
+        return []
+    if kind == "triangle_rows":
+        rows = sorted(_row_groups(after), key=lambda row: row["anchor"], reverse=True)
+        sizes = [len(row["members"]) for row in rows]
+        if sizes != check["row_sizes"]:
+            return fail(
+                f"expected front-to-back triangle rows {check['row_sizes']}, got {sizes}."
+            )
+        formation_center_x = _centroid(after)[0]
+        if any(
+            abs(
+                sum(point[0] for _name, point in row["members"])
+                / len(row["members"])
+                - formation_center_x
+            ) > 0.1
+            for row in rows
+        ):
+            return fail("triangle rows are not centered.")
+        leader = check.get("leader")
+        if leader not in after:
+            return fail(f"{leader} is missing.")
+        if check.get("apex") == "downstage":
+            valid_apex = after[leader][1] >= max(point[1] for point in after.values()) - 0.05
+        else:
+            valid_apex = after[leader][1] <= min(point[1] for point in after.values()) + 0.05
+        return [] if valid_apex else fail(f"{leader} is not at the triangle apex.")
     if kind == "v_arms":
         if isinstance(check.get("dancers"), list):
             missing = set(check["dancers"]) - set(after)
@@ -468,6 +755,13 @@ def _failures_for_check(check, before_state, after_state, outcome, message):
     if kind == "absent":
         name = check["name"]
         return [] if name not in names else fail(f"{name} remains in the roster.")
+    if kind == "unsupported_message":
+        return (
+            []
+            if check["term"].casefold() in message.casefold()
+            and "can't do that yet" in message.casefold()
+            else fail(f"response does not clearly identify unsupported {check['term']}.")
+        )
     if kind == "color":
         row = check.get("dancers")
         if row == "back_row":

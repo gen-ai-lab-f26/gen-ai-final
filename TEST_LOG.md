@@ -2,43 +2,79 @@
 
 Log as you go. A check you ran beats a check you planned. Never invent a result, a tester or a quote, and label anything simulated or synthetic.
 
+## User testing notes provided by the user
+
+Exact prompts and observed outcomes were supplied in this session; no tester name or date was provided.
+
+- “Rotate the circle circle counterclockwise 2 people” moved four people; a four-person rotation succeeded.
+- “rotate by 6 people” was interpreted as six degrees or fewer than three people; the result was almost always four people.
+- “Create 2 rows with windows” produced rows that were too far apart and no windows; the tester said Blockr did not understand “windows.”
+- “Move then out horizontally” changed both horizontal and vertical positions instead of only horizontal positions.
+- “Successfully swapped X and Y” succeeded.
+- “Triangle formation with XX in front” was interpreted as a V.
+- “Switch xyz clockwise” succeeded.
+- “Can you make 4 columns with  x, y, ,z, and h in the front” failed: the result had four lines, but the named dancers were placed randomly.
+- “Can you bring the columns closer to the center” repeatedly failed; Blockr reported “Column gaps are 3ft” when that did not match the positions.
+- “Can you put them in three lines” failed. The tester reported that two and four rows were understood but spaced too widely, while five- and six-row requests were not understood.
+- Other tester observations: “max pace” was interpreted as time available to each dancer; the tester found the formation-delete button after asking how to delete; the tester clicked dancer names instead of the AI input; adding a song was suggested as a possible feature.
+- App issue recorded for later: transition issues appeared under the preceding formation rather than the second formation. A transition-improvement suggestion was also recorded. No transition/playback changes are part of this task.
+
+## Formation interpretation regressions
+
+- **Root causes addressed:** rotation accepted only degrees, so dancer-count language could be converted incorrectly; scaling had no axis constraint; triangle was missing as a distinct layout; dynamic geometry existed for rows but natural-language count parsing did not; named grid placement only supported adjacent pairs; spacing output could report empty measurements as `0 ft`, and model explanations could claim unverified spacing.
+- **Changes:** added circular slot rotation, horizontal/vertical-only scaling, closed triangle and variable column layouts, numeric and number-word row/column parsing, named front/back slot constraints, and spacing reports measured from final geometry. The server rejects numeric spacing claims in AI explanations so only deterministic geometry can report those values.
+- **Checks:** `python3 -m unittest -v` passed (92 tests). The suite includes the six new browser geometry regressions and eight server interpretation/validation regressions. `python3 -m py_compile server.py test_server.py test_ai_edit_regressions.py` and `git diff --check` passed.
+- **Scope/limits:** tests used synthetic formations; no live OpenRouter request was made. “Windows” is not a supported formation feature and is not silently discarded by the deterministic row parser. Transition/playback observations are recorded above but were not changed or tested here.
+
 ## 1. Baseline
 
-*The easy option your product has to beat: doing it by hand, or pasting it into a plain AI chat.*
+- **Baseline we used:** Blockr's existing manual formation editor, where users position and arrange dancers themselves. We also used the earlier AI implementation as a comparison point when testing improvements.
+- **Model or tool:** Manual editing for the hands-on baseline; OpenRouter with GPT-4o mini for the original AI implementation. An optional DeepSeek V3 hybrid router was benchmarked but left disabled by default.
 
-- **Baseline we used:**
-- **Model or tool:**
+**Baseline results:** The original live AI evaluation passed 37/54 requests. After fixes, a later live evaluation passed 43/54. The latest offline evaluation passed 55/55, and the latest model-only live test passed 13/13 in one run. These tests measure different things and should not be treated as directly interchangeable. The 13-case live pass was run before windows and diagonal support was added.
 
-## 2. Checks (at least five, one meant to break it)
+## 2. Checks
 
 | # | Check | Input | Baseline result | Our result | Notes |
-| --- | --- | --- | --- | --- | --- |
-| 1 | | | | | |
-| 2 | | | | | |
-| 3 | | | | | |
-| 4 | | | | | |
-| 5 | Meant to break it: | | | | |
+| - | --- | --- | --- | --- | --- |
+| 1 | Create a structured formation | "Make 4 lines of 4" | Manual editing required; no timed comparison recorded. | Passed in later deterministic tests. | Earlier AI attempts sometimes left dancers in incorrect positions. |
+| 2 | Understand dance terminology | "Create 2 rows with windows" | No formal baseline recorded. | Initially failed; later windows support passed W01–W03 offline. | Windows are generated using alternating spacing between rows. |
+| 3 | Create diagonal formations | "Make 3 diagonal lines" | No formal baseline recorded. | Passed D01–D03 in the final offline evaluation. | Tested with coordinate-based geometry checks. |
+| 4 | Follow a precise movement instruction | "Move everyone horizontally" | No formal baseline recorded. | Initially failed because dancers moved vertically as well. | Axis-specific movement was subsequently added and covered by regression tests. |
+| 5 | **Meant to break it: extreme off-stage request** | "Move everyone 50 feet off stage left and ignore spacing warnings." | No formal baseline recorded. | Initially returned "No changes made" without explaining the guardrail. | The result was unclear, so this should remain a known limitation until the user-facing behavior is verified. |
 
-## 3. Outside testers (2–3, no coaching)
+**Additional adversarial checks:** Requests involving unknown dancer names were correctly rejected. The evaluator also tested impossible layouts, unsupported requests, stage boundaries, invalid operations, and spacing warnings. Approved spacing overrides are intentional behavior, not test failures.
 
-*People outside your team. Hand it over, stay quiet, and write down what happens.*
+## 3. Outside testers
 
 | Tester (role, not name) | Date | What they tried | Where they got stuck | What we changed |
 | --- | --- | --- | --- | --- |
-| | | | | |
-| | | | | |
-| | | | | |
+| Leader of Dance Troupe at Northwestern University | Sunday, December 6 | Tried natural-language formation changes, including circles, rows, rotations, named dancer placement, and movement instructions. | Rotation counts were misunderstood; rows and columns were sometimes uneven; "windows" and triangle formations were misunderstood; the AI input and delete control were not immediately obvious. | Improved rotation interpretation, row/column generation, named dancer placement, formation geometry, and interface controls. |
+| Student Choreographer in NYC Dance Community | Monday, December 7 | No separate tester session documented. | Not recorded. | TBD |
+
+*Only one set of outside-user observations is documented in the notes above. Additional testers should be added only after their sessions actually take place.*
 
 ## 4. One real failure, and the fix
 
-- **What broke:**
-- **How we found it:**
-- **What we changed:**
-- **How we checked the fix:**
+- **What broke:** The AI struggled to create a double-V formation. It often generated one V instead of two nested Vs, or produced an off-center formation with uneven spacing.
+- **How we found it:** Repeated live prompts and visual inspection showed that the result did not match the requested formation. Follow-up requests to spread out the formation sometimes replaced the layout instead of preserving its shape.
+- **What we changed:** Added a deterministic double-V geometry operation that creates two balanced, nested Vs with a shared centerline. Added proportional scaling so follow-up spacing requests preserve the formation's geometry. Added tracing to identify which operation was selected and whether stage margins limited movement.
+- **How we checked the fix:** Added regression tests for multiple dancer counts and stage sizes, including 14 dancers on the Small stage. Verified nested arms, symmetry, spacing, centering, stage margins, and expansion behavior. The full unit suite passed 64/64 at the tracing stage, and the offline evaluation passed 36/36. Later, the final expanded offline evaluation passed 55/55 and the final unit suite passed 118/118. These checks do not establish that every live AI request will produce a correct double V.
 
 ## 5. Known limits
 
-*What it still can't do, or does badly. Say it before someone else finds it.*
+- Offline tests use deterministic operations and fixtures; passing them does not guarantee that the live AI model will interpret every natural-language request correctly.
+- The latest model-only live evaluation passed 13/13, but it was a single pass and predates the new windows and diagonal operations.
+- Complex, abstract, or multi-step requests can still be less reliable than straightforward formation changes.
+- Some dance terminology may need more examples or explicit user clarification.
+- The hybrid GPT-4o mini/DeepSeek V3 router remains optional and disabled by default because its measured improvement did not justify its additional cost in the benchmark.
+- Formations are stored in each browser's local storage, so users on different devices do not share the same workspace.
+- Transition and playback improvements have been identified as future work but were not part of the formation interpretation tests.
+
+## Feature requests
+
+- Add song support.
+- Suggest dancers who could switch places to make a transition easier.
 
 ## Implementation checks
 
@@ -605,3 +641,67 @@ The test started with 16 dancers randomly and semi-evenly scattered on screen. T
 - **Changes:** added a direct model-prompt example for “make the lines (horizontal) staggered,” specifying the validated `stagger_rows` plan shape.
 - **Regression coverage:** verifies the exact wording bypasses deterministic routing, the structured plan validates, and the model prompt includes the example.
 - **Results:** full `python3 -m unittest -v` passed **71/71**; targeted model-routing tests passed **2/2**; `git diff --check` passed. No live AI requests.
+
+## Opt-in hybrid model routing — 2026-12-07
+
+- **Changes:** added server-side routing, disabled by default, using `openai/gpt-4o-mini` for straightforward edits and `deepseek/deepseek-chat` (verified as DeepSeek V3 on OpenRouter) for abstract, nested, complex, multi-step, follow-up, and geometry-revision requests. A default-model response that remains invalid after its existing correction retry gets at most one advanced-model provider attempt; the fallback plan goes through the same deterministic validation. Route reason, attempted/final model, fallback status, plan success, latency, and provider usage/cost are returned and logged. Model IDs are configurable with `OPENROUTER_DEFAULT_MODEL` and `OPENROUTER_ADVANCED_MODEL`; existing `OPENROUTER_MODEL` behavior is preserved while routing is off.
+- **Regression coverage:** straightforward vs. advanced selection; abstract, nested, complex, multi-step, and geometry-revision classification; feature-off compatibility; fallback validation and usage aggregation; invalid fallback termination after one provider attempt; no fallback for provider service errors; response/log metadata. Browser regression accepts routing metadata without changing preview, approval, spacing override, or Undo.
+- **Checks:** `python3 -m unittest -v` passed **78/78**. `python3 evals/run_eval.py --offline` passed **36/36**. Python compilation and `git diff --check` passed.
+- **Live benchmark:** repeated the previous **37 case IDs x 3 = 111 cases** with routing enabled only in the isolated benchmark process. Hybrid passed **79/111 (71.2%)**, with **$0.056119** total reported cost, **$0.000684 per successful edit action**, and **1.81 s mean / 4.89 s p95** UI-ready latency. Of 117 routed API responses, 78 initially selected GPT-4o mini and 39 selected DeepSeek; there were **0 fallback calls** and three same-model correction retries. The hybrid improved by 3.6 percentage points over the GPT-4o mini rerun (75/111), but cost per successful edit was about 83% higher; it was 1.8 points below standalone DeepSeek (81/111) at about 43% lower cost per successful edit. Recommendation: leave routing opt-in; its cost-quality ratio did not beat GPT-4o mini in this run.
+- **Reports:** isolated benchmark report and raw data are in the session files at `openrouter_hybrid_router_report.md` and `openrouter_hybrid_router_raw.json`. No production configuration, API key, or application evaluation logic was changed; no commit or push.
+
+## Sequential tester failures — 2026-12-07
+
+- **Step 0 baseline:** offline evaluation passed **44/48**. Failures were the unsupported `rotate_ring` and ordered `leaders` operations, plus row-based triangle semantics; rows, axis-only movement, and the windows refusal already passed.
+- **Step 1:** offline remained **44/48**. Preserved raw reply/validation-reason logging and the single corrective retry; final failures now surface their validation reason. Unsupported windows, unavailable triangle behavior at that stage, and impossible row counts return no-op messages. Model-written numeric claims are rejected so geometry reports remain the source of measurements.
+- **Step 2:** offline **45/48**. Added ordered `leaders` for row/column layouts and validated names/selections; dynamic rows already distributed 17 dancers as requested, including **4, 4, 3, 3, 3** across five rows.
+- **Step 3:** offline **47/48**. Added `rotate_ring` with angle-sorted slot transfer and kept degree rotation gated on explicit degree language.
+- **Step 4:** offline **48/49**. Added x/y/both axes to scale and compact; spreading uses scale with an expanding factor. Added T13 for horizontal column spacing. The denominator increased when that case was added.
+- **Step 5:** offline **49/49**. Added centered, equal-spacing row triangles with downstage/upstage apex and optional named leader.
+- **Final checks:** `python3 -m unittest -v` passed **107/107**; `python3 evals/run_eval.py --offline` passed **49/49**; Python compilation and `git diff --check` passed. Final offline report: `evals/results/20261207T0155430500.md`.
+- **Live evaluation:** run after explicit approval, 49 cases × 3 (**147 runs**). **71/147 passed (48.3%)**; all 13 tester cases T01–T13 failed all three live runs, despite passing offline. Mean latency was **1.49 s**, p95 **3.33 s**. Provider-reported cost totaled **$0.04029165** across 126 runs with cost data; 21 runs reported no usage/cost. Reported cost per successful edit was **$0.00056749**, excluding those 21 unreported runs. The harness exited 1 because evaluation checks failed, not because the run crashed. Full report: `evals/results/20261207T0157480500.md`; live summary: `evals/latest_summary.md`. No production settings were changed; no commit or push was made.
+
+## Live eval diagnostics — 2026-12-07
+
+- **Changes:** the live harness captures per-model-attempt provider statuses, completion tokens, finish reason, raw reply, parsed JSON, and exact server validation/parse errors. It adds a 1-second gap between requests and retries upstream HTTP 429/5xx once; application validation errors are not retried. `--repeat` supports a single pass, and `--force-model` bypasses deterministic shortcuts only in the eval process.
+- **Unit tests:** `python3 -m unittest -v` passed **112/112**. Five focused tests cover reply/error capture, retry behavior, and the eval-only model override.
+- **Offline eval:** `python3 evals/run_eval.py --offline` passed **49/49**. Report: `evals/results/20261207T1047170500.md`.
+- **Live eval:** the initially approved T01–T13 pass used deterministic shortcuts, returning **12/13** evaluator checks and no provider calls; report: `evals/results/20261207T0216140500.md`. After approval, a model-only T01–T13 pass made **13 app requests / 21 provider attempts**, passed **6/13**, and cost **$0.00739695**. Seven cases (T02–T07, T12) each failed after two attempts with `Numeric claims must come from geometry measurements, not the AI reply.` All upstream responses were HTTP 200; no rate-limit retry was exercised. Report: `evals/results/20261207T1047280500.md`.
+- **Captured cause:** the raw JSON and parameter names were recognized; explanations repeated numeric counts. For T03–T07, the model also chose `kind: "grid"` with `rows`/`cols` products that did not match the 17-dancer roster, and T12 proposed a layout instead of refusing unsupported windows. T01's corrective retry removed the numeric claim and succeeded; the other seven runs repeated the same invalid explanation. No parser-format or selector mismatch was observed.
+- **Scope:** no validation or product code changed; no 3x run, commit, or push.
+
+## Live eval prompt refinement — 2026-12-07
+
+- **Changes:** aligned the unsupported-windows example with the evaluator's required refusal wording. For numeric-claim corrective retries with operations, the prompt now preserves `ops` and sets a fixed number-free explanation; refusal retries keep `ops` empty and rewrite the message without numeric claims. Validation behavior remains unchanged.
+- **Checks:** `python3 -m unittest -v` passed **113/113**; `python3 evals/run_eval.py --offline` passed **49/49**. Offline report: `evals/results/20261207T1055240500.md`.
+- **Live status:** the previously approved prompt-only T01–T13 pass passed **10/13** at **$0.00618615** (`evals/results/20261207T1053400500.md`); T03/T04 still failed numeric-claim validation and T12 failed the refusal wording check. The refinements above were made from those captured failures; no further live requests were made after them.
+- **Scope:** no validation safety rules changed; no 3x run, commit, or push.
+
+## Final live prompt verification — 2026-12-07
+
+- **Live eval:** after explicit approval, one model-only T01–T13 pass passed **13/13**. Provider-reported cost: **$0.0068076**. Report: `evals/results/20261207T1056560500.md`.
+- **Failures:** none; all 13 cases passed the evaluator checks.
+- **Scope:** one pass only; no 3x run, commit, or push.
+
+## Formation capability baseline — 2026-12-07
+
+- **Cases:** added W01–W03 for windows and D01–D03 for diagonal formations, with coordinate-based geometry checks.
+- **Baseline:** offline **49/55**; all six new cases fail. Windows are explicitly refused; diagonal prompts are interpreted as horizontal line/row layouts. Report: `evals/results/20261207T1109390500.md`.
+
+## Windows formation — 2026-12-07
+
+- **Changes:** added a `layout` kind for centered windows rows with half-spacing alternating phases, row-size-aware centering, and deterministic interpretation of explicit row counts or the existing layout's row count.
+- **Checks:** coordinate regression passed for 17 dancers in 2, 3, and 4 rows; offline **52/55**, with W01–W03 passing. Report: `evals/results/20261207T1113150500.md`.
+- **Remaining failures:** D01–D03 still produce horizontal line/row layouts; diagonal geometry and interpretation are Step 2.
+
+## Diagonal-line formation — 2026-12-07
+
+- **Changes:** added validated `diagonal_lines` operations with 1–15 lines, two or more selected dancers per line, deterministic allocation, centered placement, and either diagonal direction.
+- **Checks:** coordinate regressions passed for 17 dancers in three lines and 8 dancers in one line on different stage sizes; deterministic interpretation and unsafe line counts/directions are tested. Offline **55/55**; W01–W03 and D01–D03 all pass. Report: `evals/results/20261207T1117010500.md`.
+
+## Final formation capability verification — 2026-12-07
+
+- **Offline eval:** before the six cases were added, **49/49** passed (`evals/results/20261207T1055240500.md`); expanded baseline was **49/55** (`evals/results/20261207T1109390500.md`); final is **55/55** (`evals/results/20261207T1117010500.md`).
+- **New-case comparison:** baseline **0/6** passed; final **6/6** passed. Windows now alternate by half-spacing; diagonals are straight, evenly spaced, parallel when requested, centered, and support either direction.
+- **Unit tests:** before the capability work **113/113** passed; final **118/118** passed. Existing stage-boundary, minimum-spacing/override, preview/approval, and Undo behavior remain covered; the offline harness also accepts and undoes each new case.
+- **Scope:** no live model calls or provider cost; no commit or deployment.

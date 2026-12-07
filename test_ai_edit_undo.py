@@ -43,7 +43,7 @@ class AIAcceptUndoTests(unittest.TestCase):
                         "direction": "forward",
                     }
                 ],
-                "explanation": "Moved the group 2 feet forward.",
+                "explanation": "Move the selected group forward.",
             },
             "undo_layout": {
                 "ops": [
@@ -84,7 +84,7 @@ class AIAcceptUndoTests(unittest.TestCase):
             },
             "undo_rings": {
                 "ops": [{"op": "rings", "dancers": "all", "count": 2}],
-                "explanation": "Made two concentric rings.",
+                "explanation": "Make concentric rings.",
             },
             "undo_remove_dancers": {
                 "ops": [{"op": "remove_dancers", "dancers": ["Jo"]}],
@@ -92,7 +92,7 @@ class AIAcceptUndoTests(unittest.TestCase):
             },
             "undo_add_dancers": {
                 "ops": [{"op": "add_dancers", "count": 2, "names": ["Taylor", "Rowan"]}],
-                "explanation": "Added two dancers.",
+                "explanation": "Add the requested dancers.",
             },
             "undo_add_formation": {
                 "ops": [{"op": "add_formation", "name": "Finale"}],

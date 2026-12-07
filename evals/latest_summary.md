@@ -1,1 +1,1 @@
-Offline AI-edit eval: 36/36 cases passed (2026-12-06T23:10:29-0500). Full report: `evals/results/20261206T2310290500.md`.
+Offline AI-edit eval: 55/55 cases passed (2026-12-07T11:17:01-0500). Full report: `evals/results/20261207T1117010500.md`.

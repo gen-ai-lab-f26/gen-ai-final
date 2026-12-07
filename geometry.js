@@ -620,23 +620,26 @@ function distributeColumns(positions, dancers, toleranceFt = 2) {
 
 function spacingReport(positions, dancers, orientation, toleranceFt = 2) {
   const isRows = orientation === "rows";
+  const reportToleranceFt = Math.min(toleranceFt, 0.5);
   const groups = isRows
-    ? rowGroups(positions, dancers, toleranceFt)
-    : columnGroups(positions, dancers, toleranceFt);
-  const withinRange = gapRange(groups.flatMap((group) => group.gaps));
+    ? rowGroups(positions, dancers, reportToleranceFt)
+    : columnGroups(positions, dancers, reportToleranceFt);
+  const withinGaps = groups.flatMap((group) => group.gaps);
   const centers = groups.map((group) =>
     isRows ? group.centerY : group.centerX,
   );
-  const betweenRange = gapRange(
-    centers.slice(1).map((center, index) => center - centers[index]),
+  const betweenGaps = centers.slice(1).map(
+    (center, index) => center - centers[index],
   );
-  const withinLabel = isRows ? "Row gaps" : "Column gaps";
-  const betweenLabel = isRows ? "row spacing" : "column spacing";
+  const withinLabel = isRows ? "Spacing within rows" : "Spacing within columns";
+  const betweenLabel = isRows ? "Between-row spacing" : "Between-column spacing";
   const formatRange = (range) =>
-    range.max - range.min <= 0.1
-      ? `${range.average.toFixed(1)} ft`
-      : `${range.min.toFixed(1)} to ${range.max.toFixed(1)} ft`;
-  return `${withinLabel} now ${formatRange(withinRange)}; ${betweenLabel} ${formatRange(betweenRange)}.`;
+    range.length === 0
+      ? "not measurable"
+      : Math.max(...range) - Math.min(...range) <= 0.1
+      ? `${(range.reduce((sum, value) => sum + value, 0) / range.length).toFixed(1)} ft`
+      : `${Math.min(...range).toFixed(1)} to ${Math.max(...range).toFixed(1)} ft`;
+  return `${withinLabel} ${formatRange(withinGaps)}; ${betweenLabel} ${formatRange(betweenGaps)}.`;
 }
 
 function typicalAxisSpacing(positions, dancers, axis, toleranceFt) {
@@ -1102,7 +1105,13 @@ function addLayoutPath(pattern, points, count, closed = false, checkUniformity =
 }
 
 function buildLayoutPattern(kind, count, parameters) {
-  const pattern = { slots: [], spacingGroups: [] };
+  const pattern = {
+    slots: [],
+    spacingGroups: [],
+    frontSlotIndexes: null,
+    backSlotIndexes: null,
+    leaderSlotIndexes: null,
+  };
   const center = { x: 0, y: 0 };
   const addCenteredLine = (rowY, rowCount) =>
     addLayoutPath(
@@ -1125,6 +1134,8 @@ function buildLayoutPattern(kind, count, parameters) {
         addCenteredLine(row - (rows - 1) / 2, cols),
       );
     }
+    pattern.backSlotIndexes = rowIndices[0];
+    pattern.frontSlotIndexes = rowIndices[rows - 1];
     if (rows > 1) {
       for (let column = 0; column < cols; column += 1) {
         pattern.spacingGroups.push({
@@ -1137,10 +1148,16 @@ function buildLayoutPattern(kind, count, parameters) {
         });
       }
     }
-  } else if (kind === "rows") {
+  } else if (kind === "rows" || kind === "windows") {
     const perRow = parameters.perRow;
     const rowCount =
       parameters.rows ?? Math.ceil(count / (perRow ?? Math.ceil(Math.sqrt(count))));
+    if (!Number.isInteger(rowCount) || rowCount < 1 || rowCount > count) {
+      throw new Error("The requested row count must fit the selected dancers.");
+    }
+    if (kind === "windows" && rowCount < 2) {
+      throw new Error("A windows layout needs at least two rows.");
+    }
     const rowSizes = [];
     let remaining = count;
     for (let row = 0; row < rowCount; row += 1) {
@@ -1153,17 +1170,48 @@ function buildLayoutPattern(kind, count, parameters) {
       remaining -= rowSize;
     }
     if (remaining !== 0) throw new Error("The requested row count cannot fit the dancers.");
+    const windowRowOffsets = kind === "windows"
+      ? rowSizes.map((rowSize, row) => {
+          const baseStart = -((rowSize - 1) / 2);
+          const basePhase = ((baseStart % 1) + 1) % 1;
+          let offset = (row % 2 === 1 ? 0.5 : 0) - basePhase;
+          if (offset > 0.5) offset -= 1;
+          if (offset < -0.5) offset += 1;
+          return offset;
+        })
+      : rowSizes.map(() => 0);
+    const meanWindowOffset = rowSizes.reduce(
+      (total, rowSize, row) => total + rowSize * windowRowOffsets[row],
+      0,
+    ) / count;
     const rowIndices = rowSizes.map((rowSize, row) =>
       addLayoutPath(
         pattern,
         [
-          { x: -((rowSize - 1) / 2), y: row - (rowCount - 1) / 2 },
-          { x: (rowSize - 1) / 2, y: row - (rowCount - 1) / 2 },
+          {
+            x: -((rowSize - 1) / 2)
+              + windowRowOffsets[row] - meanWindowOffset,
+            y: row - (rowCount - 1) / 2,
+          },
+          {
+            x: ((rowSize - 1) / 2)
+              + windowRowOffsets[row] - meanWindowOffset,
+            y: row - (rowCount - 1) / 2,
+          },
         ],
         rowSize,
       ),
     );
-    if (rowSizes.every((rowSize) => rowSize === rowSizes[0]) && rowCount > 1) {
+    pattern.backSlotIndexes = rowIndices[0];
+    pattern.frontSlotIndexes = rowIndices[rowCount - 1];
+    pattern.leaderSlotIndexes = rowIndices.map(
+      (indices) => indices[Math.floor((indices.length - 1) / 2)],
+    );
+    if (
+      kind === "rows" &&
+      rowSizes.every((rowSize) => rowSize === rowSizes[0]) &&
+      rowCount > 1
+    ) {
       for (let column = 0; column < rowSizes[0]; column += 1) {
         pattern.spacingGroups.push({
           indices: rowIndices.map((indices) => indices[column]),
@@ -1175,6 +1223,127 @@ function buildLayoutPattern(kind, count, parameters) {
         });
       }
     }
+  } else if (kind === "triangle_rows") {
+    const apex = parameters.apex ?? "downstage";
+    if (apex !== "downstage" && apex !== "upstage") {
+      throw new Error("Triangle apex must be downstage or upstage.");
+    }
+    const rowCount =
+      count === 1
+        ? 1
+        : Math.max(2, Math.floor((Math.sqrt(8 * count + 1) - 1) / 2));
+    const rowSizes = Array.from({ length: rowCount }, (_, row) => row + 1);
+    rowSizes[rowCount - 1] = count - (rowCount * (rowCount - 1)) / 2;
+    const rowIndices = rowSizes.map((rowSize, row) =>
+      addCenteredLine(
+        apex === "downstage"
+          ? (rowCount - 1) / 2 - row
+          : row - (rowCount - 1) / 2,
+        rowSize,
+      ),
+    );
+    pattern.frontSlotIndexes =
+      apex === "downstage" ? rowIndices[0] : rowIndices[rowCount - 1];
+    pattern.backSlotIndexes =
+      apex === "downstage" ? rowIndices[rowCount - 1] : rowIndices[0];
+    pattern.leaderSlotIndexes = [rowIndices[0][0]];
+  } else if (kind === "columns") {
+    const columnCount = parameters.cols;
+    if (
+      !Number.isInteger(columnCount) ||
+      columnCount < 1 ||
+      columnCount > count
+    ) {
+      throw new Error("A columns layout needs a positive column count no larger than the dancer count.");
+    }
+    const columnSizes = [];
+    let remaining = count;
+    for (let column = 0; column < columnCount; column += 1) {
+      const columnsLeft = columnCount - column;
+      const columnSize = Math.ceil(remaining / columnsLeft);
+      columnSizes.push(columnSize);
+      remaining -= columnSize;
+    }
+    const columnIndices = columnSizes.map((columnSize, column) =>
+      addLayoutPath(
+        pattern,
+        [
+          { x: column - (columnCount - 1) / 2, y: -((columnSize - 1) / 2) },
+          { x: column - (columnCount - 1) / 2, y: (columnSize - 1) / 2 },
+        ],
+        columnSize,
+      ),
+    );
+    pattern.backSlotIndexes = columnIndices.map((indices) => indices[0]);
+    pattern.frontSlotIndexes = columnIndices.map(
+      (indices) => indices[indices.length - 1],
+    );
+    pattern.leaderSlotIndexes = columnIndices.map(
+      (indices) => indices[indices.length - 1],
+    );
+    if (columnSizes.every((columnSize) => columnSize === columnSizes[0]) && columnCount > 1) {
+      for (let row = 0; row < columnSizes[0]; row += 1) {
+        pattern.spacingGroups.push({
+          indices: columnIndices.map((indices) => indices[row]),
+          points: [
+            pattern.slots[columnIndices[0][row]],
+            pattern.slots[columnIndices[columnCount - 1][row]],
+          ],
+          closed: false,
+        });
+      }
+    }
+  } else if (kind === "diagonal_lines") {
+    const lineCount = parameters.lines ?? 1;
+    if (
+      !Number.isInteger(lineCount) ||
+      lineCount < 1 ||
+      lineCount * 2 > count
+    ) {
+      throw new Error("Diagonal lines need between one and half the selected dancer count.");
+    }
+    const direction = parameters.direction ?? "downstage_right";
+    if (!["downstage_right", "downstage_left"].includes(direction)) {
+      throw new Error("Diagonal direction must be downstage_right or downstage_left.");
+    }
+    const sign = direction === "downstage_right" ? 1 : -1;
+    const rootTwo = Math.sqrt(2);
+    const tangent = { x: sign / rootTwo, y: 1 / rootTwo };
+    const normal = { x: -tangent.y, y: tangent.x };
+    const lineSizes = [];
+    let remaining = count;
+    for (let line = 0; line < lineCount; line += 1) {
+      const linesLeft = lineCount - line;
+      const lineSize = Math.ceil(remaining / linesLeft);
+      lineSizes.push(lineSize);
+      remaining -= lineSize;
+    }
+    const meanOffset = lineSizes.reduce(
+      (total, lineSize, line) =>
+        total + lineSize * (line - (lineCount - 1) / 2),
+      0,
+    ) / count;
+    lineSizes.forEach((lineSize, line) => {
+      const offset = line - (lineCount - 1) / 2 - meanOffset;
+      const centerPoint = {
+        x: normal.x * offset,
+        y: normal.y * offset,
+      };
+      addLayoutPath(
+        pattern,
+        [
+          {
+            x: centerPoint.x - tangent.x * (lineSize - 1) / 2,
+            y: centerPoint.y - tangent.y * (lineSize - 1) / 2,
+          },
+          {
+            x: centerPoint.x + tangent.x * (lineSize - 1) / 2,
+            y: centerPoint.y + tangent.y * (lineSize - 1) / 2,
+          },
+        ],
+        lineSize,
+      );
+    });
   } else if (kind === "line") {
     addCenteredLine(0, count);
   } else if (kind === "circle") {
@@ -1187,6 +1356,30 @@ function buildLayoutPattern(kind, count, parameters) {
       };
     });
     addLayoutPath(pattern, points, count, true);
+  } else if (kind === "triangle") {
+    if (count < 3) {
+      throw new Error("A triangle formation needs at least three dancers.");
+    }
+    const side = count / 3;
+    const height = (Math.sqrt(3) * side) / 2;
+    const indexes = addLayoutPath(
+      pattern,
+      [
+        { x: -side / 2, y: -height / 3 },
+        { x: side / 2, y: -height / 3 },
+        { x: 0, y: (2 * height) / 3 },
+      ],
+      count,
+      true,
+    );
+    const topY = Math.max(...indexes.map((index) => pattern.slots[index].y));
+    const bottomY = Math.min(...indexes.map((index) => pattern.slots[index].y));
+    pattern.frontSlotIndexes = indexes.filter(
+      (index) => Math.abs(pattern.slots[index].y - topY) <= 1e-9,
+    );
+    pattern.backSlotIndexes = indexes.filter(
+      (index) => Math.abs(pattern.slots[index].y - bottomY) <= 1e-9,
+    );
   } else if (kind === "arc") {
     const radius =
       count < 2 ? 0 : 1 / (2 * Math.sin(Math.PI / (2 * (count - 1))));
@@ -1403,6 +1596,106 @@ function minimumTravelAssignment(positions, dancers, slots) {
   return assignment;
 }
 
+function assignNamedSlots(
+  positions,
+  dancers,
+  slots,
+  namedSlots = [],
+  frontSlotIndexes,
+  backSlotIndexes,
+  assignment = Array(dancers.length),
+  assignedDancers = new Set(),
+  assignedSlots = new Set(),
+) {
+  const dancerIndexes = new Map(
+    dancers.map((dancerId, index) => [dancerId, index]),
+  );
+  const choices = [];
+  const constrainedDancers = new Set();
+  namedSlots.forEach((placement) => {
+    if (
+      !placement ||
+      !dancerIndexes.has(placement.dancer) ||
+      (placement.position !== "front" && placement.position !== "back") ||
+      assignedDancers.has(placement.dancer) ||
+      constrainedDancers.has(placement.dancer)
+    ) {
+      throw new Error("Named slot constraints must reference distinct selected dancers.");
+    }
+    constrainedDancers.add(placement.dancer);
+    const candidates =
+      placement.position === "front" ? frontSlotIndexes : backSlotIndexes;
+    if (!Array.isArray(candidates) || candidates.length === 0) {
+      throw new Error(`The requested ${placement.position} position is unavailable.`);
+    }
+    candidates.forEach((slotIndex) => {
+      choices.push({
+        dancerId: placement.dancer,
+        dancerIndex: dancerIndexes.get(placement.dancer),
+        slotIndex,
+        distance: Math.hypot(
+          positions[placement.dancer].x - slots[slotIndex].x,
+          positions[placement.dancer].y - slots[slotIndex].y,
+        ),
+      });
+    });
+  });
+  choices.sort(
+    (first, second) =>
+      first.distance - second.distance ||
+      first.dancerIndex - second.dancerIndex ||
+      first.slotIndex - second.slotIndex,
+  );
+  const placedNames = new Set(namedSlots.map((placement) => placement.dancer));
+  choices.forEach(({ dancerId, dancerIndex, slotIndex }) => {
+    if (!assignedDancers.has(dancerId) && !assignedSlots.has(slotIndex)) {
+      assignment[dancerIndex] = slotIndex;
+      assignedDancers.add(dancerId);
+      assignedSlots.add(slotIndex);
+    }
+  });
+  if ([...placedNames].some((dancerId) => !assignedDancers.has(dancerId))) {
+    throw new Error("The requested named dancers cannot fit in distinct front/back slots.");
+  }
+  return { assignment, assignedDancers, assignedSlots };
+}
+
+function assignLeaders(
+  dancers,
+  leaders,
+  leaderSlotIndexes,
+  assignment,
+  assignedDancers,
+  assignedSlots,
+) {
+  if (leaders === undefined) return;
+  if (
+    !Array.isArray(leaders) ||
+    leaders.length === 0 ||
+    !Array.isArray(leaderSlotIndexes) ||
+    leaders.length > leaderSlotIndexes.length
+  ) {
+    throw new Error("Leaders must fit the rows or columns in the layout.");
+  }
+  const dancerIndexes = new Map(
+    dancers.map((dancerId, index) => [dancerId, index]),
+  );
+  leaders.forEach((dancerId, index) => {
+    const dancerIndex = dancerIndexes.get(dancerId);
+    const slotIndex = leaderSlotIndexes[index];
+    if (
+      dancerIndex === undefined ||
+      assignedDancers.has(dancerId) ||
+      assignedSlots.has(slotIndex)
+    ) {
+      throw new Error("Each layout leader must be a distinct selected dancer.");
+    }
+    assignment[dancerIndex] = slotIndex;
+    assignedDancers.add(dancerId);
+    assignedSlots.add(slotIndex);
+  });
+}
+
 function minimumTravelGridAssignment(
   positions,
   dancers,
@@ -1410,6 +1703,7 @@ function minimumTravelGridAssignment(
   rows,
   columns,
   adjacentPairs = [],
+  namedSlots = [],
 ) {
   const dancerIndexes = new Map(
     dancers.map((dancerId, index) => [dancerId, index]),
@@ -1417,6 +1711,17 @@ function minimumTravelGridAssignment(
   const assignment = Array(dancers.length);
   const assignedDancers = new Set();
   const assignedSlots = new Set();
+  assignNamedSlots(
+    positions,
+    dancers,
+    slots,
+    namedSlots,
+    Array.from({ length: columns }, (_, column) => (rows - 1) * columns + column),
+    Array.from({ length: columns }, (_, column) => column),
+    assignment,
+    assignedDancers,
+    assignedSlots,
+  );
 
   adjacentPairs.forEach((pair) => {
     if (
@@ -1672,6 +1977,7 @@ function layoutGrid(positions, dancers, parameters, stage, settings, minSpacingF
     rows,
     columns,
     parameters.adjacentPairs,
+    parameters.namedSlots,
   );
   const assignedSlots = new Set(assignment);
   if (
@@ -1854,6 +2160,26 @@ function layout(positions, dancers, parameters, stage, settings = {}) {
   const unitBounds = getArrayBounds(pattern.slots);
   const unitWidth = unitBounds.maxX - unitBounds.minX;
   const unitHeight = unitBounds.maxY - unitBounds.minY;
+  const patternCenter = pattern.slots.reduce(
+    (center, point) => ({
+      x: center.x + point.x / pattern.slots.length,
+      y: center.y + point.y / pattern.slots.length,
+    }),
+    { x: 0, y: 0 },
+  );
+  const centerOnCentroid = kind === "windows" || kind === "diagonal_lines";
+  const unitFitWidth = centerOnCentroid
+    ? 2 * Math.max(
+        Math.abs(unitBounds.minX - patternCenter.x),
+        Math.abs(unitBounds.maxX - patternCenter.x),
+      )
+    : unitWidth;
+  const unitFitHeight = centerOnCentroid
+    ? 2 * Math.max(
+        Math.abs(unitBounds.minY - patternCenter.y),
+        Math.abs(unitBounds.maxY - patternCenter.y),
+      )
+    : unitHeight;
   const requestedSpacing = parameters.spacingFt ?? context.medianNearestNeighborFt;
   assertFiniteNumber(requestedSpacing, "spacingFt");
   if (parameters.spacingFt !== undefined && requestedSpacing <= 0) {
@@ -1887,14 +2213,14 @@ function layout(positions, dancers, parameters, stage, settings = {}) {
   }
   if (extent === "wide" && parameters.spacingFt === undefined) {
     const area = context.allowedArea;
-    const widthLimit = unitWidth > 1e-9 ? area.widthFt / unitWidth : Infinity;
-    const heightLimit = unitHeight > 1e-9 ? area.heightFt / unitHeight : Infinity;
+    const widthLimit = unitFitWidth > 1e-9 ? area.widthFt / unitFitWidth : Infinity;
+    const heightLimit = unitFitHeight > 1e-9 ? area.heightFt / unitFitHeight : Infinity;
     const wideSpacing = Math.min(widthLimit, heightLimit);
     if (Number.isFinite(wideSpacing)) spacingFt = Math.max(spacingFt, wideSpacing);
   }
   const area = context.allowedArea;
-  const widthLimit = unitWidth > 1e-9 ? area.widthFt / unitWidth : Infinity;
-  const heightLimit = unitHeight > 1e-9 ? area.heightFt / unitHeight : Infinity;
+  const widthLimit = unitFitWidth > 1e-9 ? area.widthFt / unitFitWidth : Infinity;
+  const heightLimit = unitFitHeight > 1e-9 ? area.heightFt / unitFitHeight : Infinity;
   const fitSpacing = Math.min(widthLimit, heightLimit);
   if (fitSpacing < spacingFt - 1e-9) {
     if (fitSpacing > 0 && (
@@ -1914,25 +2240,88 @@ function layout(positions, dancers, parameters, stage, settings = {}) {
   }
 
   let scaledPattern = scaleLayoutPattern(pattern, spacingFt);
-  const anchor = parameters.anchor ?? (kind === "circle" ? "center" : "current");
+  const anchor = parameters.anchor ?? (
+    kind === "circle" || centerOnCentroid ? "center" : "current"
+  );
   const aligned = alignLayoutSlots(
     scaledPattern.slots,
     anchor,
     context,
   );
+  const alignedSlots = aligned.slots;
+  let centerCorrectionX = 0;
+  let centerCorrectionY = 0;
+  if (centerOnCentroid && anchor === "center") {
+    const center = alignedSlots.reduce(
+      (total, point) => ({
+        x: total.x + point.x / alignedSlots.length,
+        y: total.y + point.y / alignedSlots.length,
+      }),
+      { x: 0, y: 0 },
+    );
+    centerCorrectionX = (area.minXFt + area.maxXFt) / 2 - center.x;
+    centerCorrectionY = (area.minYFt + area.maxYFt) / 2 - center.y;
+  }
   scaledPattern = {
-    slots: aligned.slots,
+    slots: alignedSlots.map((point) => ({
+      x: point.x + centerCorrectionX,
+      y: point.y + centerCorrectionY,
+    })),
     spacingGroups: transformSpacingGroups(
       scaledPattern.spacingGroups,
-      aligned.dxFt,
-      aligned.dyFt,
+      aligned.dxFt + centerCorrectionX,
+      aligned.dyFt + centerCorrectionY,
     ),
   };
   if (!aligned.fits) warnings.push("Warning: layout is larger than the allowed stage area.");
   let slots = scaledPattern.slots;
   let spacingGroups = scaledPattern.spacingGroups;
   const assign = (selectedSlots) => {
-    const assignment = minimumTravelAssignment(result, dancers, selectedSlots);
+    const frontSlotIndexes = pattern.frontSlotIndexes ?? selectedSlots
+      .map((slot, index) => ({ slot, index }))
+      .filter(({ slot }) => slot.y === Math.max(...selectedSlots.map((point) => point.y)))
+      .map(({ index }) => index);
+    const backSlotIndexes = pattern.backSlotIndexes ?? selectedSlots
+      .map((slot, index) => ({ slot, index }))
+      .filter(({ slot }) => slot.y === Math.min(...selectedSlots.map((point) => point.y)))
+      .map(({ index }) => index);
+    const assignment = Array(dancers.length);
+    const assignedDancers = new Set();
+    const assignedSlots = new Set();
+    assignLeaders(
+      dancers,
+      parameters.leaders,
+      pattern.leaderSlotIndexes,
+      assignment,
+      assignedDancers,
+      assignedSlots,
+    );
+    assignNamedSlots(
+      result,
+      dancers,
+      selectedSlots,
+      parameters.namedSlots ?? [],
+      frontSlotIndexes,
+      backSlotIndexes,
+      assignment,
+      assignedDancers,
+      assignedSlots,
+    );
+    const remainingDancers = dancers.filter(
+      (dancerId) => !assignedDancers.has(dancerId),
+    );
+    const remainingSlotIndexes = selectedSlots
+      .map((_slot, index) => index)
+      .filter((index) => !assignedSlots.has(index));
+    const remainingAssignment = minimumTravelAssignment(
+      result,
+      remainingDancers,
+      remainingSlotIndexes.map((index) => selectedSlots[index]),
+    );
+    remainingAssignment.forEach((slotIndex, index) => {
+      assignment[dancers.indexOf(remainingDancers[index])] =
+        remainingSlotIndexes[slotIndex];
+    });
     const positionsResult = copyFeetPositions(result);
     dancers.forEach((dancerId, index) => {
       positionsResult[dancerId] = { ...selectedSlots[assignment[index]] };
@@ -1973,11 +2362,25 @@ function layout(positions, dancers, parameters, stage, settings = {}) {
     quality = qualityCheck(checkInput);
   }
   warnings.push(...quality.warnings);
+  const measuredGaps = spacingGroups.flatMap((group) => {
+    const adjacent = group.indices.slice(1).map((slotIndex, index) =>
+      Math.hypot(
+        slots[slotIndex].x - slots[group.indices[index]].x,
+        slots[slotIndex].y - slots[group.indices[index]].y,
+      ),
+    );
+    if (group.closed && group.indices.length > 1) {
+      const first = slots[group.indices[0]];
+      const last = slots[group.indices[group.indices.length - 1]];
+      adjacent.push(Math.hypot(first.x - last.x, first.y - last.y));
+    }
+    return adjacent;
+  }).filter((gap) => gap > 0);
   return {
     positions: assigned.positions,
     warnings: [...new Set(warnings)],
     quality,
-    spacingFt,
+    spacingFt: median(measuredGaps),
     travelFt: assigned.travelFt,
     naiveTravelFt,
     dancers: [...dancers],
@@ -2016,6 +2419,49 @@ function rotate(
     const dy = position.y - center.y;
     position.x = center.x + dx * Math.cos(radians) - dy * Math.sin(radians);
     position.y = center.y + dx * Math.sin(radians) + dy * Math.cos(radians);
+  });
+  return result;
+}
+
+function rotateBySlots(positions, dancers, steps, direction) {
+  const result = copyFeetPositions(positions);
+  getOperationDancers(result, dancers);
+  if (!Number.isInteger(steps) || steps < 1) {
+    throw new Error("Slot rotation steps must be a positive integer.");
+  }
+  if (direction !== "clockwise" && direction !== "counterclockwise") {
+    throw new Error("Slot rotation direction must be clockwise or counterclockwise.");
+  }
+  if (dancers.length < 3) {
+    throw new Error("Slot-based rotation requires at least three dancers in a ring.");
+  }
+  const center = meanPoint(result, dancers);
+  const ordered = [...dancers].sort((first, second) => {
+    const firstAngle = Math.atan2(
+      result[first].y - center.y,
+      result[first].x - center.x,
+    );
+    const secondAngle = Math.atan2(
+      result[second].y - center.y,
+      result[second].x - center.x,
+    );
+    return firstAngle - secondAngle;
+  });
+  const radii = ordered.map((dancerId) =>
+    Math.hypot(result[dancerId].x - center.x, result[dancerId].y - center.y),
+  );
+  const radiusRange = Math.max(...radii) - Math.min(...radii);
+  if (
+    median(radii) <= 1e-6 ||
+    radiusRange > Math.max(0.75, median(radii) * 0.25)
+  ) {
+    throw new Error("Slot-based rotation requires dancers arranged in a ring.");
+  }
+  const offset = (direction === "clockwise" ? 1 : -1) * (steps % ordered.length);
+  ordered.forEach((dancerId, index) => {
+    const destinationIndex =
+      (index + offset + ordered.length) % ordered.length;
+    result[dancerId] = { ...positions[ordered[destinationIndex]] };
   });
   return result;
 }
@@ -2824,12 +3270,23 @@ function minimumCostSlotAssignment(positions, dancerIds, slots) {
   );
 }
 
-function scaleGroup(positions, dancerIds, factor, about, stage, marginFt) {
+function scaleGroup(
+  positions,
+  dancerIds,
+  factor,
+  about,
+  stage,
+  marginFt,
+  axis = "both",
+) {
   if (!Number.isFinite(factor) || factor <= 0) {
     throw new Error("scale factor must be a finite positive number.");
   }
   if (about !== "centroid" && about !== "stage center") {
     throw new Error("scale about must be centroid or stage center.");
+  }
+  if (!["both", "x", "y"].includes(axis)) {
+    throw new Error("scale axis must be x or y.");
   }
   const pivot = about === "stage center"
     ? { x: stage.widthFt / 2, y: stage.depthFt / 2 }
@@ -2839,10 +3296,24 @@ function scaleGroup(positions, dancerIds, factor, about, stage, marginFt) {
     const position = positions[dancerId];
     const dx = position.x - pivot.x;
     const dy = position.y - pivot.y;
-    if (dx > 0) maximumFactor = Math.min(maximumFactor, (stage.widthFt - marginFt - pivot.x) / dx);
-    if (dx < 0) maximumFactor = Math.min(maximumFactor, (marginFt - pivot.x) / dx);
-    if (dy > 0) maximumFactor = Math.min(maximumFactor, (stage.depthFt - marginFt - pivot.y) / dy);
-    if (dy < 0) maximumFactor = Math.min(maximumFactor, (marginFt - pivot.y) / dy);
+    if (axis !== "y" && dx > 0) {
+      maximumFactor = Math.min(
+        maximumFactor,
+        (stage.widthFt - marginFt - pivot.x) / dx,
+      );
+    }
+    if (axis !== "y" && dx < 0) {
+      maximumFactor = Math.min(maximumFactor, (marginFt - pivot.x) / dx);
+    }
+    if (axis !== "x" && dy > 0) {
+      maximumFactor = Math.min(
+        maximumFactor,
+        (stage.depthFt - marginFt - pivot.y) / dy,
+      );
+    }
+    if (axis !== "x" && dy < 0) {
+      maximumFactor = Math.min(maximumFactor, (marginFt - pivot.y) / dy);
+    }
   });
   const appliedFactor = Math.min(factor, maximumFactor);
   if (!Number.isFinite(appliedFactor) || appliedFactor <= 0) {
@@ -2851,8 +3322,12 @@ function scaleGroup(positions, dancerIds, factor, about, stage, marginFt) {
   const result = copyFeetPositions(positions);
   dancerIds.forEach((dancerId) => {
     result[dancerId] = {
-      x: pivot.x + (positions[dancerId].x - pivot.x) * appliedFactor,
-      y: pivot.y + (positions[dancerId].y - pivot.y) * appliedFactor,
+      x: axis === "y"
+        ? positions[dancerId].x
+        : pivot.x + (positions[dancerId].x - pivot.x) * appliedFactor,
+      y: axis === "x"
+        ? positions[dancerId].y
+        : pivot.y + (positions[dancerId].y - pivot.y) * appliedFactor,
     };
   });
   const adjustments =
@@ -3284,11 +3759,14 @@ function applyStructuredOperations(
       "swap",
       "move",
       "layout",
+      "diagonal_lines",
       "move_group_to",
       "distribute_rows",
       "distribute_columns",
       "stagger_rows",
       "rotate",
+      "rotate_ring",
+      "triangle",
       "v",
       "double_v",
       "tidy",
@@ -3409,20 +3887,30 @@ function applyStructuredOperations(
           `Offset alternating rows ${operation.offsetFt} ft toward ${operation.direction.replace("_", " ")}.`,
         ],
       };
-    } else if (operation.op === "rotate") {
+    } else if (operation.op === "rotate" || operation.op === "rotate_ring") {
       const pivot = operation.about === "stage center"
         ? { x: stage.widthFt / 2, y: stage.depthFt / 2 }
         : meanPoint(before, targetIds);
       const selectedPositions = Object.fromEntries(
         targetIds.map((dancerId) => [dancerId, before[dancerId]]),
       );
+      const rotatedPositions = operation.steps !== undefined
+        ? rotateBySlots(
+            selectedPositions,
+            targetIds,
+            operation.steps,
+            operation.direction,
+          )
+        : rotate(selectedPositions, operation.degrees, stage, pivot);
       applied = {
         positions: {
           ...before,
-          ...rotate(selectedPositions, operation.degrees, stage, pivot),
+          ...rotatedPositions,
         },
         adjustments: [],
-        reports: [],
+        reports: operation.steps !== undefined
+          ? [`Rotated the selected ring ${operation.steps} positions ${operation.direction}.`]
+          : [],
       };
     } else if (operation.op === "scale" || operation.op === "compact") {
       applied = scaleGroup(
@@ -3432,7 +3920,18 @@ function applyStructuredOperations(
         operation.about ?? "centroid",
         stage,
         settings.marginFt ?? 2,
+        operation.axis ?? "both",
       );
+      if (operation.axis === "x") {
+        applied.reports.push(
+          spacingReport(
+            applied.positions,
+            targetIds,
+            "columns",
+            settings.layoutToleranceFt ?? 2,
+          ),
+        );
+      }
     } else if (operation.op === "rings") {
       const ringResult = makeConcentricRings(
         before,
@@ -3493,7 +3992,41 @@ function applyStructuredOperations(
         settings,
       );
     } else {
-      const resolvedOperation = { ...operation, dancers: targetIds };
+      const triangleLeaderId =
+        operation.op === "triangle" && operation.leader
+          ? working.dancers.find(
+              (dancer) => dancer.name === operation.leader,
+            )?.id
+          : undefined;
+      if (operation.op === "triangle" && operation.leader) {
+        if (!triangleLeaderId) {
+          throw new Error(`Unknown dancer name: ${operation.leader}.`);
+        }
+        if (!targetIds.includes(triangleLeaderId)) {
+          throw new Error(`${operation.leader} is not included in the triangle selection.`);
+        }
+      }
+      const resolvedOperation = operation.op === "triangle"
+        ? {
+            op: "layout",
+            kind: "triangle_rows",
+            dancers: targetIds,
+            apex: operation.apex ?? "downstage",
+            anchor: "center",
+            extent: "current",
+            ...(triangleLeaderId ? { leaders: [triangleLeaderId] } : {}),
+          }
+        : operation.op === "diagonal_lines"
+          ? {
+              op: "layout",
+              kind: "diagonal_lines",
+              dancers: targetIds,
+              lines: operation.lines ?? 1,
+              direction: operation.direction ?? "downstage_right",
+              anchor: "center",
+              extent: "current",
+            }
+        : { ...operation, dancers: targetIds };
       if (operation.op === "layout" && Array.isArray(operation.adjacentPairs)) {
         resolvedOperation.adjacentPairs = operation.adjacentPairs.map((pair) => ({
           ...pair,
@@ -3506,6 +4039,30 @@ function applyStructuredOperations(
             return dancer.id;
           }),
         }));
+      }
+      if (operation.op === "layout" && Array.isArray(operation.namedSlots)) {
+        resolvedOperation.namedSlots = operation.namedSlots.map((placement) => {
+          const dancer = working.dancers.find(
+            (entry) => entry.name === placement.dancer,
+          );
+          if (!dancer) throw new Error(`Unknown dancer name: ${placement.dancer}.`);
+          if (!targetIds.includes(dancer.id)) {
+            throw new Error(
+              `${placement.dancer} is not included in the layout selection.`,
+            );
+          }
+          return { ...placement, dancer: dancer.id };
+        });
+      }
+      if (operation.op === "layout" && Array.isArray(operation.leaders)) {
+        resolvedOperation.leaders = operation.leaders.map((name) => {
+          const dancer = working.dancers.find((entry) => entry.name === name);
+          if (!dancer) throw new Error(`Unknown dancer name: ${name}.`);
+          if (!targetIds.includes(dancer.id)) {
+            throw new Error(`${name} is not included in the layout selection.`);
+          }
+          return dancer.id;
+        });
       }
       applied = FormationGeometry.applyOperations(
         before,
@@ -3753,8 +4310,22 @@ var FormationGeometry = {
           result = mirror(result, operation.axis, stage);
           break;
         case "rotate":
+        case "rotate_ring":
           clearMovementMetadata(Object.keys(result));
-          result = rotate(result, operation.degrees, stage);
+          if (operation.steps !== undefined) {
+            const ids = operationDancers(operation.dancers);
+            result = rotateBySlots(
+              result,
+              ids,
+              operation.steps,
+              operation.direction,
+            );
+            reports.push(
+              `Rotated the selected ring ${operation.steps} positions ${operation.direction}.`,
+            );
+          } else {
+            result = rotate(result, operation.degrees, stage);
+          }
           break;
         default:
           throw new Error(`Unknown operation: ${operation.op}.`);

@@ -5,6 +5,7 @@ import json
 import math
 import os
 import re
+import time
 from functools import partial
 from http.server import SimpleHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
@@ -30,6 +31,8 @@ STATIC_FILES = {
 STATIC_NOT_FOUND = ROOT / "__blockr_static_file_not_found__"
 OPENROUTER_URL = "https://openrouter.ai/api/v1/chat/completions"
 DEFAULT_MODEL = "openai/gpt-4o-mini"
+DEFAULT_ADVANCED_MODEL = "deepseek/deepseek-chat"
+MAX_MODEL_ATTEMPTS = 2
 MAX_REQUEST_BYTES = 2_000_000
 MAX_RESPONSE_BYTES = 1_000_000
 MAX_OPERATION_COUNT = 50
@@ -56,7 +59,6 @@ SELECTOR_NAMES = {
     "inner ring",
     "outer ring",
 }
-MODEL_FORMAT_ERROR = "The AI's reply wasn't in the expected format, try rephrasing"
 _UNPARSED = object()
 
 
@@ -65,13 +67,17 @@ class EditRequestError(ValueError):
 
 
 class ModelResponseError(ValueError):
-    def __init__(self, message, usage=None):
+    def __init__(self, message, usage=None, routing=None):
         super().__init__(message)
         self.usage = usage
+        self.routing = routing
 
 
 class ModelServiceError(RuntimeError):
-    pass
+    def __init__(self, message, usage=None, routing=None):
+        super().__init__(message)
+        self.usage = usage
+        self.routing = routing
 
 
 def load_dotenv(path):
@@ -364,16 +370,39 @@ def validate_model_edit(
         raise ModelResponseError("Model replies must not contain raw coordinates.")
     operations = result.get("ops")
     explanation = result.get("explanation", "")
+    message = result.get("message")
     if not isinstance(operations, list) or len(operations) > MAX_OPERATION_COUNT:
         raise ModelResponseError(f"ops must be an array of at most {MAX_OPERATION_COUNT} operations.")
     if not isinstance(explanation, str):
         raise ModelResponseError("explanation must be a string when provided.")
+    if message is not None and (
+        not isinstance(message, str)
+        or "explanation" in result
+        or operations
+    ):
+        raise ModelResponseError(
+            "A message reply must contain no operations and cannot include explanation."
+        )
+    user_text = message if message is not None else explanation
+    numeric_words = "|".join(
+        re.escape(word) for word in sorted(_NUMBER_WORDS, key=len, reverse=True)
+    )
+    if re.search(
+        rf"(?<![A-Za-z0-9])(?:\d+(?:\.\d+)?"
+        rf"(?:\s*(?:ft|feet|people|dancers|positions?|rows?|columns?|degrees?))?"
+        rf"(?![A-Za-z0-9])|\b(?:{numeric_words})\b)",
+        user_text,
+        flags=re.IGNORECASE,
+    ):
+        raise ModelResponseError(
+            "Numeric claims must come from geometry measurements, not the AI reply."
+        )
 
     dancer_names = {dancer["name"] for dancer in state["dancers"]}
     selected_names = set(selected_dancer_names or [])
     if not selected_names.issubset(dancer_names):
         raise ModelResponseError("The selected dancers must be present in the roster.")
-    allowed_shapes = {"x", "v", "circle", "diamond", "line", "grid"}
+    allowed_shapes = {"x", "v", "triangle", "circle", "diamond", "line", "grid"}
     allowed_regions = {"stage_left", "stage_right", "upstage", "downstage", "center"}
     for index, operation in enumerate(operations, 1):
         if not isinstance(operation, dict) or not isinstance(operation.get("op"), str):
@@ -387,8 +416,12 @@ def validate_model_edit(
                 {"op", "kind", "dancers"},
                 {
                     "rows", "cols", "perRow", "spacingFt", "extent", "anchor",
-                    "adjacentPairs",
+                    "adjacentPairs", "namedSlots", "leaders",
                 },
+            ),
+            "diagonal_lines": (
+                {"op", "dancers"},
+                {"lines", "direction"},
             ),
             "distribute_rows": ({"op", "dancers"}, {"toleranceFt"}),
             "distribute_columns": ({"op", "dancers"}, {"toleranceFt"}),
@@ -396,7 +429,15 @@ def validate_model_edit(
                 {"op", "dancers", "offsetFt", "direction"},
                 {"toleranceFt"},
             ),
-            "rotate": ({"op", "dancers", "degrees"}, {"about"}),
+            "rotate": (
+                {"op", "dancers"},
+                {"degrees", "steps", "direction", "about"},
+            ),
+            "rotate_ring": (
+                {"op", "dancers", "steps", "direction"},
+                set(),
+            ),
+            "triangle": ({"op", "dancers"}, {"apex", "leader"}),
             "v": (
                 {"op", "dancers"},
                 {"openingAngleDeg", "tip", "perSide", "tipDancer"},
@@ -406,8 +447,8 @@ def validate_model_edit(
                 {"openingAngleDeg", "tip"},
             ),
             "tidy": ({"op", "dancers", "shape"}, set()),
-            "scale": ({"op", "dancers", "factor"}, {"about"}),
-            "compact": ({"op", "dancers"}, set()),
+            "scale": ({"op", "dancers", "factor"}, {"about", "axis"}),
+            "compact": ({"op", "dancers"}, {"axis"}),
             "rings": ({"op", "dancers"}, {"count"}),
             "remove_dancers": ({"op", "dancers"}, set()),
             "add_dancers": ({"op", "count"}, {"names"}),
@@ -470,7 +511,8 @@ def validate_model_edit(
                 else None
             )
             allowed_kinds = {
-                "grid", "rows", "circle", "arc", "wedge", "v", "diamond", "x", "line"
+                "grid", "rows", "columns", "circle", "arc", "wedge", "v",
+                "diamond", "x", "line", "windows"
             }
             if not isinstance(operation["kind"], str) or operation["kind"] not in allowed_kinds:
                 raise ModelResponseError(f"Operation {index} has an unsupported layout kind.")
@@ -487,6 +529,21 @@ def validate_model_edit(
                     )
                 if "perRow" in operation:
                     raise ModelResponseError(f"Operation {index} grid does not use perRow.")
+            elif operation["kind"] == "windows":
+                rows = operation.get("rows")
+                if (
+                    not isinstance(rows, int)
+                    or isinstance(rows, bool)
+                    or not 2 <= rows <= 30
+                    or any(key in operation for key in ("cols", "perRow"))
+                ):
+                    raise ModelResponseError(
+                        f"Operation {index} windows layout needs rows from 2 to 30 and does not use cols or perRow."
+                    )
+                if names is not None and rows > len(names):
+                    raise ModelResponseError(
+                        f"Operation {index} row count exceeds the selected dancer count."
+                    )
             elif operation["kind"] == "rows":
                 if "rows" not in operation and "perRow" not in operation:
                     raise ModelResponseError(f"Operation {index} rows layout needs rows or perRow.")
@@ -497,11 +554,34 @@ def validate_model_edit(
                         or not 1 <= operation[key] <= 30
                     ):
                         raise ModelResponseError(f"Operation {index} {key} must be from 1 to 30.")
+                if names is not None and operation.get("rows", 1) > len(names):
+                    raise ModelResponseError(
+                        f"Operation {index} row count exceeds the selected dancer count."
+                    )
                 if "cols" in operation:
                     raise ModelResponseError(f"Operation {index} rows layout does not use cols.")
+            elif operation["kind"] == "columns":
+                if "cols" not in operation or any(
+                    key in operation for key in ("rows", "perRow")
+                ):
+                    raise ModelResponseError(
+                        f"Operation {index} columns layout needs cols and does not use rows or perRow."
+                    )
+                if (
+                    not isinstance(operation["cols"], int)
+                    or isinstance(operation["cols"], bool)
+                    or not 1 <= operation["cols"] <= 30
+                ):
+                    raise ModelResponseError(
+                        f"Operation {index} columns cols must be from 1 to 30."
+                    )
+                if names is not None and operation["cols"] > len(names):
+                    raise ModelResponseError(
+                        f"Operation {index} column count exceeds the selected dancer count."
+                    )
             elif any(key in operation for key in ("rows", "cols", "perRow")):
                 raise ModelResponseError(
-                    f"Operation {index} layout dimensions are only valid for grid or rows."
+                    f"Operation {index} layout dimensions are only valid for grid, rows, or columns."
                 )
             if "spacingFt" in operation:
                 _validate_operation_number(
@@ -573,6 +653,102 @@ def validate_model_edit(
                         raise ModelResponseError(
                             f"Operation {index} adjacent pair row must be front or back."
                         )
+            if "namedSlots" in operation:
+                placements = operation["namedSlots"]
+                if not isinstance(placements, list) or not placements:
+                    raise ModelResponseError(
+                        f"Operation {index} namedSlots must be a non-empty array."
+                    )
+                placed_names = set()
+                for placement in placements:
+                    if (
+                        not isinstance(placement, dict)
+                        or set(placement) != {"dancer", "position"}
+                        or not isinstance(placement["dancer"], str)
+                        or placement["dancer"] not in dancer_names
+                        or not isinstance(placement["position"], str)
+                        or placement["position"] not in {"front", "back"}
+                    ):
+                        raise ModelResponseError(
+                            f"Operation {index} has an invalid named slot."
+                        )
+                    if placement["dancer"] in placed_names:
+                        raise ModelResponseError(
+                            f"Operation {index} namedSlots cannot reuse dancers."
+                        )
+                    if names is not None and placement["dancer"] not in names:
+                        raise ModelResponseError(
+                            f"Operation {index} named dancers must be included in the layout selection."
+                        )
+                    placed_names.add(placement["dancer"])
+            if "leaders" in operation:
+                leaders = operation["leaders"]
+                if operation["kind"] not in {"rows", "columns"}:
+                    raise ModelResponseError(
+                        f"Operation {index} leaders are only supported for rows or columns."
+                    )
+                if "namedSlots" in operation:
+                    raise ModelResponseError(
+                        f"Operation {index} leaders cannot be combined with namedSlots."
+                    )
+                if operation["kind"] == "rows":
+                    selected_count = len(names) if names is not None else len(dancer_names)
+                    row_count = operation.get("rows")
+                    if row_count is None:
+                        per_row = operation.get("perRow", selected_count)
+                        row_count = (selected_count + per_row - 1) // per_row
+                else:
+                    row_count = operation["cols"]
+                if (
+                    not isinstance(leaders, list)
+                    or not leaders
+                    or len(leaders) > row_count
+                    or any(
+                        not isinstance(name, str) or name not in dancer_names
+                        for name in leaders
+                    )
+                    or len(set(leaders)) != len(leaders)
+                ):
+                    raise ModelResponseError(
+                        f"Operation {index} leaders must be distinct known dancers, with no more "
+                        "leaders than rows or columns."
+                    )
+                if names is not None and not set(leaders).issubset(names):
+                    raise ModelResponseError(
+                        f"Operation {index} leaders must be included in the layout selection."
+                    )
+        elif operation_name == "diagonal_lines":
+            lines = operation.get("lines", 1)
+            if (
+                not isinstance(lines, int)
+                or isinstance(lines, bool)
+                or not 1 <= lines <= 15
+            ):
+                raise ModelResponseError(
+                    f"Operation {index} diagonal lines must be from 1 to 15."
+                )
+            direction = operation.get("direction", "downstage_right")
+            if (
+                not isinstance(direction, str)
+                or direction not in {"downstage_right", "downstage_left"}
+            ):
+                raise ModelResponseError(
+                    f"Operation {index} diagonal direction must be downstage_right or downstage_left."
+                )
+            selector = operation["dancers"]
+            selected_count = (
+                len(dancer_names)
+                if selector == "all"
+                else len(selected_names)
+                if selector == "selected"
+                else len(selector)
+                if isinstance(selector, list)
+                else None
+            )
+            if selected_count is not None and lines * 2 > selected_count:
+                raise ModelResponseError(
+                    f"Operation {index} diagonal lines need at least two selected dancers per line."
+                )
         elif operation_name in {"distribute_rows", "distribute_columns"}:
             if "toleranceFt" in operation:
                 _validate_operation_number(
@@ -604,18 +780,80 @@ def validate_model_edit(
                     minimum=0,
                     maximum=20,
                 )
-        elif operation_name == "rotate":
-            _validate_operation_number(
-                operation["degrees"], f"Operation {index} degrees", minimum=-180, maximum=180
-            )
-            if operation["degrees"] == 0:
-                raise ModelResponseError(f"Operation {index} degrees must be nonzero.")
-            if not isinstance(operation.get("about", "centroid"), str) or operation.get(
-                "about", "centroid"
-            ) not in {"centroid", "stage center"}:
+        elif operation_name in {"rotate", "rotate_ring"}:
+            has_degrees = "degrees" in operation
+            has_steps = "steps" in operation
+            if (
+                has_degrees == has_steps
+                or (operation_name == "rotate_ring" and not has_steps)
+            ):
                 raise ModelResponseError(
-                    f"Operation {index} about must be centroid or stage center."
+                    f"Operation {index} {operation_name} must specify dancer steps or degrees, as appropriate."
                 )
+            if has_degrees:
+                if operation_name == "rotate_ring":
+                    raise ModelResponseError(
+                        f"Operation {index} rotate_ring uses dancer steps, not degrees."
+                    )
+                if not re.search(
+                    r"\b(?:rotate|turn)\b[^.!?]{0,100}\bdegrees?\b",
+                    instruction,
+                    flags=re.IGNORECASE,
+                ):
+                    raise ModelResponseError(
+                        f"Operation {index} degree rotation requires the user to request degrees."
+                    )
+                _validate_operation_number(
+                    operation["degrees"],
+                    f"Operation {index} degrees",
+                    minimum=-180,
+                    maximum=180,
+                )
+                if operation["degrees"] == 0 or "direction" in operation:
+                    raise ModelResponseError(
+                        f"Operation {index} degrees must be nonzero and cannot use direction."
+                    )
+            else:
+                if operation_name == "rotate":
+                    operation.setdefault("direction", "clockwise")
+                if (
+                    not isinstance(operation["steps"], int)
+                    or isinstance(operation["steps"], bool)
+                    or not 1 <= operation["steps"] <= 30
+                    or not isinstance(operation.get("direction"), str)
+                    or operation["direction"]
+                    not in {"clockwise", "counterclockwise"}
+                ):
+                    raise ModelResponseError(
+                        f"Operation {index} steps must be 1 to 30 with clockwise or counterclockwise direction."
+                    )
+            if operation_name == "rotate" and (
+                not isinstance(operation.get("about", "centroid"), str)
+                or operation.get("about", "centroid")
+                not in {"centroid", "stage center"}
+            ):
+                raise ModelResponseError(f"Operation {index} about must be centroid or stage center.")
+        elif operation_name == "triangle":
+            apex = operation.get("apex", "downstage")
+            if not isinstance(apex, str) or apex not in {"downstage", "upstage"}:
+                raise ModelResponseError(
+                    f"Operation {index} triangle apex must be downstage or upstage."
+                )
+            leader = operation.get("leader")
+            if leader is not None:
+                if not isinstance(leader, str) or leader not in dancer_names:
+                    raise ModelResponseError(
+                        f"Operation {index} triangle leader must name a roster dancer."
+                    )
+                selector = operation["dancers"]
+                if isinstance(selector, list) and leader not in selector:
+                    raise ModelResponseError(
+                        f"Operation {index} triangle leader must be included in dancers."
+                    )
+                if selector == "selected" and leader not in selected_names:
+                    raise ModelResponseError(
+                        f"Operation {index} triangle leader must be selected."
+                    )
         elif operation_name == "v":
             _validate_operation_number(
                 operation.get("openingAngleDeg", 90),
@@ -705,11 +943,26 @@ def validate_model_edit(
             _validate_operation_number(
                 operation["factor"], f"Operation {index} factor", minimum=0.1, maximum=4
             )
+            if "axis" in operation and (
+                not isinstance(operation["axis"], str)
+                or operation["axis"] not in {"x", "y", "both"}
+            ):
+                raise ModelResponseError(
+                    f"Operation {index} scale axis must be x, y, or both."
+                )
             if not isinstance(operation.get("about", "centroid"), str) or operation.get(
                 "about", "centroid"
             ) not in {"centroid", "stage center"}:
                 raise ModelResponseError(
                     f"Operation {index} about must be centroid or stage center."
+                )
+        elif operation_name == "compact":
+            if "axis" in operation and (
+                not isinstance(operation["axis"], str)
+                or operation["axis"] not in {"x", "y", "both"}
+            ):
+                raise ModelResponseError(
+                    f"Operation {index} compact axis must be x, y, or both."
                 )
         elif operation_name == "rings":
             count = operation.get("count", 2)
@@ -778,10 +1031,12 @@ def validate_model_edit(
                     f"Operation {index} color must be one of: "
                     f"{', '.join(sorted(ALLOWED_COLOR_IDS))}."
                 )
-    return {
-        "ops": operations,
-        "explanation": " ".join(explanation.split()),
-    }
+    validated = {"ops": operations}
+    if message is not None:
+        validated["message"] = " ".join(message.split())
+    else:
+        validated["explanation"] = " ".join(explanation.split())
+    return validated
 
 
 def _requests_wide_extent(instruction):
@@ -797,6 +1052,49 @@ def _requests_wide_extent(instruction):
     )
 
 
+_NUMBER_WORDS = {
+    "one": 1,
+    "two": 2,
+    "three": 3,
+    "four": 4,
+    "five": 5,
+    "six": 6,
+    "seven": 7,
+    "eight": 8,
+    "nine": 9,
+    "ten": 10,
+    "eleven": 11,
+    "twelve": 12,
+    "thirteen": 13,
+    "fourteen": 14,
+    "fifteen": 15,
+    "sixteen": 16,
+    "seventeen": 17,
+    "eighteen": 18,
+    "nineteen": 19,
+    "twenty": 20,
+    "twenty-one": 21,
+    "twenty-two": 22,
+    "twenty-three": 23,
+    "twenty-four": 24,
+    "twenty-five": 25,
+    "twenty-six": 26,
+    "twenty-seven": 27,
+    "twenty-eight": 28,
+    "twenty-nine": 29,
+    "thirty": 30,
+}
+_COUNT_TOKEN = r"(?:\d{1,2}|" + "|".join(
+    re.escape(word).replace(r"\-", "[- ]")
+    for word in sorted(_NUMBER_WORDS, key=len, reverse=True)
+) + ")"
+
+
+def _parse_count_token(token):
+    normalized = token.lower().replace(" ", "-")
+    return int(normalized) if normalized.isdigit() else _NUMBER_WORDS.get(normalized)
+
+
 def _relative_spacing_factor(instruction):
     normalized = instruction.lower()
     contraction_patterns = (
@@ -809,6 +1107,7 @@ def _relative_spacing_factor(instruction):
         r"(?:more compact|tighter|closer together)\b",
         r"\bbring\s+(?:it|this|that|the formation|the group|everyone|them)\s+"
         r"closer(?:\s+together)?\b",
+        r"\b(?:bring|move)\s+(?:the\s+)?columns?\s+closer(?:\s+together)?\b",
     )
     if any(re.search(pattern, normalized) for pattern in contraction_patterns):
         return 0.8
@@ -824,6 +1123,7 @@ def _relative_spacing_factor(instruction):
         r"breathing room|open|wide(?:r)?)\b",
         r"\b(?:less|not so)\s+(?:cramped|crowded|tight)\b",
         r"\bincrease\s+(?:the\s+)?(?:dancer\s+)?spacing\b",
+        r"\b(?:more|extra|increased?)\s+(?:space|spacing)\s+between\s+(?:the\s+)?columns?\b",
         r"\b(?:give|add)\s+(?:everyone|them|dancers|the dancers|the formation|the group)\s+"
         r"(?:(?:some|more|a little more|a bit more)\s+)?(?:space|room|breathing room)\b",
         r"\b(?:farther|further)\s+apart\b",
@@ -851,7 +1151,7 @@ def _requests_new_formation(instruction):
     )
 
 
-def deterministic_edit_for_instruction(state, instruction):
+def deterministic_edit_for_instruction(state, instruction, layout_context=None):
     roster = state["dancers"]
     explicit_names = [
         dancer["name"]
@@ -862,11 +1162,161 @@ def deterministic_edit_for_instruction(state, instruction):
             flags=re.IGNORECASE,
         )
     ]
+    ordered_name_matches = sorted(
+        (
+            (match.start(), dancer["name"])
+            for dancer in roster
+            for match in re.finditer(
+                rf"(?<!\w){re.escape(dancer['name'])}(?!\w)",
+                instruction,
+                flags=re.IGNORECASE,
+            )
+        ),
+        key=lambda item: item[0],
+    )
+    ordered_explicit_names = []
+    for _position, name in ordered_name_matches:
+        if name not in ordered_explicit_names:
+            ordered_explicit_names.append(name)
 
     double_v_requested = re.search(
         r"\bdouble[\s-]+vs?\b", instruction, flags=re.IGNORECASE
     )
     spacing_factor = _relative_spacing_factor(instruction)
+    if re.search(r"\btriangle\b", instruction, flags=re.IGNORECASE):
+        operation = {
+            "op": "triangle",
+            "dancers": "all",
+            "apex": "downstage",
+        }
+        if ordered_explicit_names and re.search(r"\bfront\b", instruction, flags=re.IGNORECASE):
+            operation["leader"] = ordered_explicit_names[0]
+        return {
+            "ops": [operation],
+            "explanation": (
+                "Arrange the dancers in a triangle with the requested leader."
+                if "leader" in operation
+                else "Arrange the dancers in a triangular formation."
+            ),
+        }
+    if re.search(r"\bwindows?\b", instruction, flags=re.IGNORECASE):
+        explicit_rows = re.search(
+            rf"\b({_COUNT_TOKEN})\s+(?:rows?|lines?)\b",
+            instruction,
+            flags=re.IGNORECASE,
+        )
+        row_count = (
+            _parse_count_token(explicit_rows.group(1))
+            if explicit_rows
+            else (layout_context or {}).get("rowCount", 2)
+        )
+        if not isinstance(row_count, int) or row_count < 2:
+            row_count = 2
+        if row_count > len(roster):
+            return {
+                "ops": [],
+                "message": "I can't make more rows than there are dancers.",
+            }
+        return {
+            "ops": [{
+                "op": "layout",
+                "kind": "windows",
+                "dancers": "all",
+                "rows": row_count,
+                "anchor": "center",
+                "extent": "current",
+            }],
+            "explanation": "Arrange the dancers in evenly spaced, alternating rows.",
+        }
+
+    parallel_diagonal_match = re.search(
+        rf"\b({_COUNT_TOKEN})\s+parallel\s+diagonal\s+lines?\b",
+        instruction,
+        flags=re.IGNORECASE,
+    )
+    single_diagonal_match = re.search(
+        r"\bdiagonal\s+lines?\b|\bin\s+(?:a|one)\s+diagonal\b",
+        instruction,
+        flags=re.IGNORECASE,
+    )
+    if parallel_diagonal_match or single_diagonal_match:
+        line_count = (
+            _parse_count_token(parallel_diagonal_match.group(1))
+            if parallel_diagonal_match
+            else 1
+        )
+        if not 1 <= line_count <= min(15, len(roster) // 2):
+            return {
+                "ops": [],
+                "message": "I can't make diagonal lines with the available dancers.",
+            }
+        direction = (
+            "downstage_left"
+            if re.search(r"\b(?:upstage\s+right|downstage\s+left)\b", instruction, re.I)
+            else "downstage_right"
+        )
+        return {
+            "ops": [{
+                "op": "diagonal_lines",
+                "dancers": "all",
+                "lines": line_count,
+                "direction": direction,
+            }],
+            "explanation": "Arrange the dancers in evenly spaced, parallel diagonal lines.",
+        }
+
+    rotation_match = re.search(
+        rf"\b(?:rotate|turn)\b[^.!?]{{0,120}}?\b({_COUNT_TOKEN})\s+"
+        r"(?:people|dancers|positions?|places?|spots?|steps?)\b",
+        instruction,
+        flags=re.IGNORECASE,
+    )
+    if rotation_match:
+        direction = (
+            "counterclockwise"
+            if re.search(r"\b(?:counter[\s-]?clockwise|anticlockwise|ccw)\b", instruction, re.I)
+            else "clockwise"
+        )
+        return {
+            "ops": [{
+                "op": "rotate_ring",
+                "dancers": "all",
+                "steps": _parse_count_token(rotation_match.group(1)),
+                "direction": direction,
+            }],
+            "explanation": f"Rotate the circular arrangement {direction}.",
+        }
+
+    if (
+        re.search(r"\bcolumns?\b", instruction, flags=re.IGNORECASE)
+        and re.search(r"\b(?:closer|nearer)\b.*\bcenter\b|\bto(?:ward|wards)\s+the\s+center\b",
+                      instruction, flags=re.IGNORECASE)
+    ):
+        return {
+            "ops": [{
+                "op": "scale",
+                "dancers": "all",
+                "factor": 0.8,
+                "about": "stage center",
+                "axis": "x",
+            }],
+            "explanation": "Move the columns closer to center without changing their vertical positions.",
+        }
+
+    if re.search(r"\bhorizontally\b", instruction, flags=re.IGNORECASE) and re.search(
+        r"\b(?:out|apart|spread|space)\b", instruction, flags=re.IGNORECASE
+    ):
+        return {
+            "ops": [{
+                "op": "scale",
+                "dancers": "all",
+                "factor": spacing_factor or 1.25,
+                "about": "centroid",
+                "axis": "x",
+            }],
+            "explanation": "Spread the dancers horizontally without changing their vertical positions.",
+        }
+
     if double_v_requested and spacing_factor is not None:
         explicitly_new_double_v = re.search(
             r"\b(?:new|create|build|form|start)\b",
@@ -877,7 +1327,7 @@ def deterministic_edit_for_instruction(state, instruction):
         if explicitly_new_double_v and len(selected_names) < 6:
             return {
                 "ops": [],
-                "explanation": "A double V needs at least six dancers.",
+                "explanation": "A double V needs more dancers.",
             }
         operations = []
         if explicitly_new_double_v:
@@ -912,7 +1362,7 @@ def deterministic_edit_for_instruction(state, instruction):
         if len(selected_names) < 6:
             return {
                 "ops": [],
-                "explanation": "A double V needs at least six dancers.",
+                "explanation": "A double V needs more dancers.",
             }
         return {
             "ops": [{"op": "double_v", "dancers": selected_names}],
@@ -928,18 +1378,25 @@ def deterministic_edit_for_instruction(state, instruction):
         return None
 
     grid_match = re.search(
-        r"\b(\d{1,2})\s+(?:lines?|rows?)\s+of\s+(\d{1,2})\b",
+        rf"\b({_COUNT_TOKEN})\s+(?:lines?|rows?)\s+of\s+({_COUNT_TOKEN})\b",
         instruction,
         flags=re.IGNORECASE,
     )
     if grid_match is None and re.search(r"\bgrid\b", instruction, re.IGNORECASE):
         grid_match = re.search(
-            r"\b(\d{1,2})\s*[x×]\s*(\d{1,2})\b",
+            rf"\b({_COUNT_TOKEN})\s*[x×]\s*({_COUNT_TOKEN})\b",
             instruction,
             flags=re.IGNORECASE,
         )
     if grid_match is not None:
-        rows, columns = (int(value) for value in grid_match.groups())
+        rows, columns = (
+            _parse_count_token(value) for value in grid_match.groups()
+        )
+        if rows > len(roster):
+            return {
+                "ops": [],
+                "message": "I can't make more rows than there are dancers.",
+            }
         if not 1 <= rows <= 30 or not 1 <= columns <= 30:
             return None
         slot_count = rows * columns
@@ -959,22 +1416,13 @@ def deterministic_edit_for_instruction(state, instruction):
             elif anchor_text in {"left", "right"}:
                 anchor = f"stage_{anchor_text}"
         if len(selected_names) < slot_count:
-            explanation = (
-                f"The {rows} by {columns} grid has {slot_count} slots, but only "
-                f"{len(selected_names)} dancers were selected."
-            )
+            explanation = "The requested grid needs more selected dancers."
         elif len(selected_names) > slot_count:
-            explanation = (
-                f"The {rows} by {columns} grid has {slot_count} slots, but "
-                f"{len(selected_names)} dancers were named."
-            )
+            explanation = "The requested grid has fewer positions than selected dancers."
         elif len(selected_names) < len(roster):
-            explanation = (
-                f"Moved {len(selected_names)} of {len(roster)} dancers; "
-                f"{len(roster) - len(selected_names)} stayed where they were."
-            )
+            explanation = "Arrange the selected dancers in the requested grid."
         else:
-            explanation = f"Arranging all {len(roster)} dancers in a {rows} by {columns} grid."
+            explanation = "Arrange the dancers in the requested grid."
         return {
             "ops": [
                 {
@@ -991,6 +1439,57 @@ def deterministic_edit_for_instruction(state, instruction):
         }
 
     normalized = instruction.lower()
+    row_match = re.search(
+        rf"\b({_COUNT_TOKEN})\s+(?:rows?|lines?)\b",
+        instruction,
+        flags=re.IGNORECASE,
+    )
+    if row_match and not re.search(r"\bwindows?\b", normalized):
+        rows = _parse_count_token(row_match.group(1))
+        if rows > len(roster):
+            return {
+                "ops": [],
+                "message": "I can't make more rows than there are dancers.",
+            }
+        if 1 <= rows <= 30:
+            return {
+                "ops": [{
+                    "op": "layout",
+                    "kind": "rows",
+                    "dancers": "all",
+                    "rows": rows,
+                    "anchor": "current",
+                    "extent": "current",
+                }],
+                "explanation": "Arrange the dancers in the requested evenly spaced rows.",
+            }
+
+    column_match = re.search(
+        rf"\b({_COUNT_TOKEN})\s+columns?\b",
+        instruction,
+        flags=re.IGNORECASE,
+    )
+    if column_match:
+        columns = _parse_count_token(column_match.group(1))
+        if 1 <= columns <= 30:
+            operation = {
+                "op": "layout",
+                "kind": "columns",
+                "dancers": "all",
+                "cols": columns,
+                "anchor": "current",
+                "extent": "current",
+            }
+            if re.search(r"\bfront\b", normalized) and ordered_explicit_names:
+                operation["leaders"] = ordered_explicit_names
+            return {
+                "ops": [operation],
+                "explanation": (
+                    "Arrange the dancers in columns."
+                    + (" Place the named dancers at the front." if "leaders" in operation else "")
+                ),
+            }
+
     if (
         re.search(r"\bfront\s+(?:row|line)\b", normalized)
         and spacing_factor is not None
@@ -1015,12 +1514,14 @@ def deterministic_edit_for_instruction(state, instruction):
         and not _requests_wide_extent(instruction)
         and not _requests_new_formation(instruction)
     ):
+        column_spacing = re.search(r"\bcolumns?\b", normalized)
         return {
             "ops": [{
                 "op": "scale",
                 "dancers": "all",
                 "factor": spacing_factor,
-                "about": "stage center",
+                "about": "centroid" if column_spacing else "stage center",
+                **({"axis": "x"} if column_spacing else {}),
             }],
             "explanation": (
                 "Expanded the current formation uniformly within the available stage space."
@@ -1151,13 +1652,34 @@ def _request_model_content(messages, model, api_key, open_url, use_json_mode=Tru
     return content, use_json_mode, usage or None
 
 
+def _accumulate_usage(total_usage, usage):
+    if not isinstance(usage, dict):
+        return
+    for key, value in usage.items():
+        if (
+            key in {"cost", "prompt_tokens", "completion_tokens", "total_tokens"}
+            and isinstance(value, (int, float))
+            and not isinstance(value, bool)
+            and math.isfinite(value)
+            and value >= 0
+        ):
+            total_usage[key] = total_usage.get(key, 0) + value
+
+
 def request_model_edit(
     payload,
     api_key,
     model=DEFAULT_MODEL,
     open_url=urlopen,
     revision_feedback=None,
+    max_attempts=MAX_MODEL_ATTEMPTS,
 ):
+    if (
+        not isinstance(max_attempts, int)
+        or isinstance(max_attempts, bool)
+        or max_attempts not in {1, MAX_MODEL_ATTEMPTS}
+    ):
+        raise ValueError("max_attempts must be one or two.")
     state, formation_index, instruction, layout_context = validate_edit_request(payload)
     selected_ids = set(payload.get("selectedDancerIds", []))
     selected_names = [
@@ -1169,7 +1691,8 @@ def request_model_edit(
     )
     system_message = (
         "You choose structured operations for a deterministic choreography editor. Return "
-        'ONLY JSON shaped {"ops":[{"op":"..."}],"explanation":"..."}. Never return '
+        'ONLY JSON shaped {"ops":[{"op":"..."}],"explanation":"..."} or '
+        '{"ops":[],"message":"..."}. Never return '
         "coordinates, positions, or numeric dancer locations. Every position is computed by "
         "the app. Each position operation must contain a dancers selector: one of "
         '"all", "selected", "front row", "back row", "left half", "right half", '
@@ -1179,20 +1702,59 @@ def request_model_edit(
         "formation count, selected formation, selected dancers, and allowed color IDs. "
         "A new dancer or formation created by an operation may be targeted by later operations "
         "in the same reply. Operations: layout(dancers, kind, rows?, cols?, perRow?, spacingFt?, "
-        "extent?, anchor?, adjacentPairs?), where kind is grid, rows, circle, arc, wedge, diamond, x, "
-        "or line; grid requires rows and cols; rows requires rows and/or perRow; extent is "
+        "extent?, anchor?, adjacentPairs?, namedSlots?, leaders?), where kind is grid, rows, columns, "
+        "windows, circle, arc, wedge, v, diamond, x, or line; grid requires rows and cols, "
+        "rows requires rows and/or perRow, windows requires rows from 2 to the selected dancer count, "
+        "and columns requires cols. Windows rows alternate by half a within-row spacing so dancers "
+        "line up with gaps in adjacent rows; keep the complete formation centered. For a windows "
+        "request without a row count, use layoutContext.rowCount when it is at least two. For a request for "
+        "N lines without a count per line, use kind rows with rows=N and omit cols; this "
+        "distributes the whole roster even when row sizes differ. Example: "
+        '"put them in 5 lines" -> {"ops":[{"op":"layout","dancers":"all",'
+        '"kind":"rows","rows":5}],"explanation":"Arrange the dancers in the requested rows."}. '
+        "Use grid only when both row and column counts are requested. Honor requested row "
+        "and column counts exactly from 1 to the selected dancer count; do not substitute a "
+        "familiar example count. "
+        "Extent is "
         "current, wide, or tight; anchor is current, upstage, downstage, stage_left, "
         "stage_right, or center. For named dancers who must stay adjacent in a grid, use "
         'adjacentPairs:[{"dancers":["Maya","Jo"],"row":"front"}]; each dancer may appear '
-        "in only one pair. distribute_rows(dancers, toleranceFt?) and "
+        "in only one pair. Use namedSlots:[{\"dancer\":\"Maya\",\"position\":\"front\"}] "
+        "to lock exact named dancers into the front or back slots. For columns, front "
+        "positions are the downstage end of each column; for rows and grids, they are the "
+        "front row. Use leaders:[\"Maya\",\"Jo\"] on a rows or columns layout to place "
+        "leaders in order: stage-left to stage-right across columns, and upstage to downstage "
+        "across rows. For horizontal rows, each leader takes the centered slot in its row. "
+        "Do not combine leaders with namedSlots. Example: "
+        '"make 4 columns with Maya, Jo, Eli, Kai in front" -> '
+        '{"ops":[{"op":"layout","kind":"columns","dancers":"all","cols":4,'
+        '"leaders":["Maya","Jo","Eli","Kai"]}],"explanation":"Place the named dancers at the front of the columns."}. '
+        "triangle(dancers, apex=downstage, leader?) creates centered, evenly spaced rows "
+        "of increasing size, with the final row taking all remaining dancers. Its apex "
+        "faces downstage by default; use apex=upstage to invert it. A named leader occupies "
+        "the single-person apex. This row-based triangle is distinct from an open V. "
+        "distribute_rows(dancers, toleranceFt?) and "
         "distribute_columns(dancers, toleranceFt?) evenly distribute existing groups. "
+        "diagonal_lines(dancers, lines=1, direction=downstage_right) creates straight, evenly spaced "
+        "parallel diagonal lines, centers them on stage, and distributes dancers as evenly as possible. "
+        "lines must leave at least two dancers in each line. direction is downstage_right or "
+        "downstage_left. "
         "stagger_rows(dancers, offsetFt, direction, toleranceFt?) shifts alternate existing "
         "rows horizontally; direction is stage_left or stage_right. Example: "
         '"make the lines (horizontal) staggered" -> '
         '{"ops":[{"op":"stagger_rows","dancers":"all","offsetFt":2,'
         '"direction":"stage_right"}],"explanation":"Offset alternating horizontal lines."}. '
-        "rotate(dancers, degrees, about=centroid) rotates the selected group; about may be "
-        "centroid or stage center. Combine these with scale, distribute_rows, "
+        "rotate(dancers, degrees, about=centroid) rotates the selected group by degrees, "
+        "and use it only when the user explicitly says degrees. For dancers arranged in a "
+        "ring, rotate_ring(dancers, steps, direction) moves every dancer to the position "
+        "exactly that many dancer slots away around the ring. Sort dancers by angle around "
+        "the ring centroid. With the audience at the bottom, increasing angle is clockwise "
+        "as viewed from above; counterclockwise uses the opposite order. Never convert "
+        "people/positions/places into degrees. Example: "
+        '"rotate counterclockwise 2 people" -> '
+        '{"ops":[{"op":"rotate_ring","dancers":"all","steps":2,'
+        '"direction":"counterclockwise"}],"explanation":"Rotate the ring counterclockwise."}. '
+        "about may be centroid or stage center for degree rotations. Combine these with scale, distribute_rows, "
         "distribute_columns, and move_group_to for reusable multi-step transformations. "
         "Preserve dancer identities, grouping, and existing relative positions unless the "
         "instruction asks to change them. "
@@ -1208,9 +1770,29 @@ def request_model_edit(
         "distinct, nested Vs pointing the same way, with the smaller V inside the larger; "
         "it needs at least six dancers and distributes them as evenly as possible. Use this "
         "instead of two separate v operations for any double-V request. tidy(dancers, shape) straightens and evens an "
-        "existing line, circle, x, diamond, grid, or V. scale(dancers, factor, about=centroid) "
-        "scales the group as one rigid shape; about may be centroid or stage center. "
-        "compact(dancers) makes the selected group tighter. rings(dancers, count=2) makes "
+        "existing line, circle, x, diamond, grid, or V. scale(dancers, factor, about=centroid, "
+        "axis=both) scales the group as one rigid shape; axis x changes only horizontal positions, "
+        "axis y changes only vertical positions, and both scales both axes. about may be "
+        "centroid or stage center. Use axis x to bring columns toward the stage center or "
+        "spread dancers horizontally without changing their vertical positions. Do not claim "
+        "numeric quantities in a user-facing message or explanation. Keep explanation and "
+        "message free of digits and number words, even when restating the request; encode "
+        "numeric values only in ops. The geometry engine "
+        "calculates and reports measured counts and spacing from resulting positions; never "
+        "estimate or repeat those values yourself. "
+        "compact(dancers, axis=both) makes the selected group tighter; axis accepts x, y, "
+        "or both. Spreading is scale with a factor above one, and compact is a scale below "
+        "one; both accept the same axis parameter. Use axis x to spread horizontally or "
+        "add space between columns about the formation centroid, and use axis x about stage "
+        "center when bringing columns closer to the center. Preserve the y coordinates for "
+        "these horizontal-only edits. Examples: "
+        '"make more space between columns" -> '
+        '{"ops":[{"op":"scale","dancers":"all","factor":1.25,'
+        '"about":"centroid","axis":"x"}],"explanation":"Spread the columns horizontally."}; '
+        '"bring columns closer to the center" -> '
+        '{"ops":[{"op":"scale","dancers":"all","factor":0.8,'
+        '"about":"stage center","axis":"x"}],"explanation":"Bring the columns toward center."}. '
+        "rings(dancers, count=2) makes "
         "concentric rings; map double circle, circle inside a circle, and two circles to "
         "rings with count 2. After rings, inner ring and outer ring select their respective "
         "dancers. add_dancers(count, names?) adds up to 30 dancers total, using names when "
@@ -1222,10 +1804,10 @@ def request_model_edit(
         "in one direction; direction is forward (downstage), back (upstage), stage_left, or "
         "stage_right. Examples: \"move the front row 3 feet forward\" -> "
         "{\"ops\":[{\"op\":\"move\",\"dancers\":\"front row\",\"distanceFt\":3,"
-        "\"direction\":\"forward\"}],\"explanation\":\"Move the front row 3 feet forward.\"}; "
+        "\"direction\":\"forward\"}],\"explanation\":\"Move the front row downstage.\"}; "
         "\"move Maya 4 feet to stage right\" -> "
         "{\"ops\":[{\"op\":\"move\",\"dancers\":[\"Maya\"],\"distanceFt\":4,"
-        "\"direction\":\"stage_right\"}],\"explanation\":\"Move Maya 4 feet toward stage right.\"}. "
+        "\"direction\":\"stage_right\"}],\"explanation\":\"Move Maya toward stage right.\"}. "
         "remove_dancers(dancers) removes exact roster names or an allowed selector from the "
         "roster and every formation. "
         "set_color(dancers, color) recolors selected dancers; color must be one of the "
@@ -1239,10 +1821,23 @@ def request_model_edit(
         "valid positions remain hard constraints; never generate off-stage dancers. "
         "Front means audience/downstage/bottom of screen (larger y). Stage right is the "
         "performer's right facing the audience, which is the audience's LEFT. "
-        "If a request cannot be expressed, return "
-        '{"ops":[],"explanation":"reason"}. Examples: '
+        "Do not silently ignore requested parts. If any requested part cannot be expressed "
+        "by the available operations, return "
+        '{"ops":[],"message":"I cannot do that yet: reason."}. Examples: '
+        '"Create 2 rows with windows" -> {"ops":[{"op":"layout","kind":"windows",'
+        '"dancers":"all","rows":2,"anchor":"center"}],'
+        '"explanation":"Arrange staggered rows so dancers line up with the gaps."}; '
+        '"Make windows between the rows" -> {"ops":[{"op":"layout","kind":"windows",'
+        '"dancers":"all","rows":4,"anchor":"center"}],'
+        '"explanation":"Offset adjacent rows to create windows."}; '
+        '"Create a diagonal line" -> {"ops":[{"op":"diagonal_lines","dancers":"all",'
+        '"lines":1,"direction":"downstage_right"}],'
+        '"explanation":"Arrange the dancers in a diagonal line."}; '
+        '"Make 3 parallel diagonal lines" -> {"ops":[{"op":"diagonal_lines",'
+        '"dancers":"all","lines":3,"direction":"downstage_right"}],'
+        '"explanation":"Arrange the dancers in parallel diagonal lines."}; '
         '"make 4 lines of 4" -> {"ops":[{"op":"layout","dancers":"all","kind":"grid",'
-        '"rows":4,"cols":4,"anchor":"current","extent":"current"}],"explanation":"Four lines of four."}; '
+        '"rows":4,"cols":4,"anchor":"current","extent":"current"}],"explanation":"Arrange the requested rows."}; '
         '"spread everyone across the stage" -> {"ops":[{"op":"layout","dancers":"all",'
         '"kind":"grid","rows":4,"cols":4,"anchor":"current","extent":"wide"}],'
         '"explanation":"Spread across the stage."}; '
@@ -1250,23 +1845,25 @@ def request_model_edit(
         '"tip":"downstage"}],"explanation":"Make a V facing the audience."}; '
         '"Make a V with Maya at the front" -> {"ops":[{"op":"v","dancers":"all",'
         '"tip":"downstage","tipDancer":"Maya"}],"explanation":"Put Maya on the V tip."}; '
+        '"Make a triangle with Maya in front" -> {"ops":[{"op":"triangle","dancers":"all",'
+        '"apex":"downstage","leader":"Maya"}],"explanation":"Place Maya at the triangle apex."}; '
         '"Make a V with five dancers on each side and a leader in front" -> '
         '{"ops":[{"op":"v","dancers":"all","perSide":5,"tip":"downstage"}],'
-        '"explanation":"Make two five-dancer arms with a leader on the shared tip."}; '
+        '"explanation":"Arrange the arms evenly with a leader on the shared tip."}; '
         '"make a double V" -> {"ops":[{"op":"double_v","dancers":"all",'
         '"openingAngleDeg":90,"tip":"downstage"}],'
-        '"explanation":"Make two nested Vs pointing toward the audience."}; '
+        '"explanation":"Make nested Vs pointing toward the audience."}; '
         '"clean up the V" -> {"ops":[{"op":"tidy","shape":"v","dancers":"all"}],'
         '"explanation":"Straighten and evenly space the V."}; '
         '"make a double circle" -> {"ops":[{"op":"rings","dancers":"all","count":2}],'
-        '"explanation":"Make two concentric circles."}; '
+        '"explanation":"Make concentric circles."}; '
         '"Remove Jo and reshape everyone else into a V formation" -> '
         '{"ops":[{"op":"remove_dancers","dancers":["Jo"]},{"op":"v","dancers":"all","openingAngleDeg":90,'
         '"tip":"downstage"}],"explanation":"Remove Jo and make the remaining dancers a V."}; '
         '"Alex is sick, take him out and make 3 lines of 5" -> '
         '{"ops":[{"op":"remove_dancers","dancers":["Alex"]},{"op":"layout","dancers":"all",'
         '"kind":"grid","rows":3,"cols":5,"anchor":"center","extent":"current"}],'
-        '"explanation":"Remove Alex and arrange the remaining 15 dancers in 3 lines of 5."}; '
+        '"explanation":"Remove Alex and arrange the remaining dancers in the requested grid."}; '
         '"everyone in the V should be evenly spaced in their diagonals and closer to center" '
         '-> {"ops":[{"op":"tidy","shape":"v","dancers":"all"},{"op":"scale",'
         '"dancers":"all","factor":0.75,"about":"stage center"}],"explanation":"Tidy and center the V."}; '
@@ -1321,17 +1918,23 @@ def request_model_edit(
     ]
     use_json_mode = True
     total_usage = {}
-    for attempt in (1, 2):
-        raw_reply, use_json_mode, usage = _request_model_content(
-            messages,
-            model,
-            api_key,
-            open_url,
-            use_json_mode=use_json_mode,
-        )
+    for attempt in range(1, max_attempts + 1):
+        try:
+            raw_reply, use_json_mode, usage = _request_model_content(
+                messages,
+                model,
+                api_key,
+                open_url,
+                use_json_mode=use_json_mode,
+            )
+        except ModelServiceError as error:
+            _accumulate_usage(total_usage, error.usage)
+            raise ModelServiceError(
+                str(error),
+                total_usage or None,
+            ) from None
         if usage:
-            for key, value in usage.items():
-                total_usage[key] = total_usage.get(key, 0) + value
+            _accumulate_usage(total_usage, usage)
         parsed = _UNPARSED
         try:
             parsed = parse_model_reply(raw_reply)
@@ -1355,26 +1958,211 @@ def request_model_edit(
                     flush=True,
                 )
             _log_model_reply(attempt, raw_reply, parsed, error)
-            if attempt == 2:
+            if attempt == max_attempts:
                 raise ModelResponseError(str(error), total_usage or None) from None
+            correction = (
+                "Your previous reply was invalid. Specific validation error: "
+                f"{error} Return a corrected JSON-only reply using the required "
+                "ops/explanation format. Do not include markdown or extra text."
+            )
+            if str(error) == (
+                "Numeric claims must come from geometry measurements, not the AI reply."
+            ):
+                if isinstance(parsed, dict) and parsed.get("ops"):
+                    correction += (
+                        ' Keep "ops" unchanged and set "explanation" exactly to '
+                        '"Here is a preview of the requested change."'
+                    )
+                else:
+                    correction += (
+                        ' Keep "ops" empty and rewrite "message" without digits or '
+                        "number words, naming the unsupported request."
+                    )
             messages = [
                 *messages,
                 {"role": "assistant", "content": raw_reply},
-                {
-                    "role": "user",
-                    "content": (
-                        "Your previous reply was invalid. Specific validation error: "
-                        f"{error} Return a corrected JSON-only reply using the required "
-                        "ops/explanation format. Do not include markdown or extra text."
-                    ),
-                },
+                {"role": "user", "content": correction},
             ]
         else:
             _log_model_reply(attempt, raw_reply, parsed)
             if total_usage:
                 result["usage"] = total_usage
             return result
-    raise ModelResponseError("The model reply remained invalid after one retry.")
+    attempt_word = "attempt" if max_attempts == 1 else "attempts"
+    raise ModelResponseError(
+        f"The model reply remained invalid after {max_attempts} {attempt_word}."
+    )
+
+
+def classify_ai_request(instruction, revision_feedback=None):
+    if revision_feedback is not None:
+        return "geometry_revision"
+
+    text = instruction.casefold()
+    if re.search(
+        r"\b(?:nested|double\s+v|double\s+circle|concentric|"
+        r"inside\s+(?:a|another|the))\b",
+        text,
+    ):
+        return "nested_formation"
+    if re.search(r"\b(?:on each side|per side|leader|tip dancer)\b", text):
+        return "complex_formation"
+    if re.search(
+        r"\b(?:natural(?:ly)?|organic(?:ally)?|less\s+rigid|more\s+fluid|"
+        r"fluidly|less\s+robotic|more\s+dynamic|stagger(?:ed|ing)?|"
+        r"more\s+expressive|flow\s+better|look\s+better|improve|"
+        r"less\s+static|more\s+balanced)\b",
+        text,
+    ):
+        return "abstract_request"
+    if re.search(r"\b(?:and then|then|while|but also|as well as)\b", text) or len(
+        re.findall(
+            r"\b(?:make|create|form|move|shift|rotate|scale|space|spread|stagger|"
+            r"align|distribute|center|tidy|compact|swap|remove|add|turn|keep|"
+            r"straighten|reshape|rearrange|arrange|put)\b",
+            text,
+        )
+    ) > 1:
+        return "multi_step_request"
+    if re.search(
+        r"\b(?:again|more|less|further|slightly|a bit|a little|now|instead|"
+        r"same|current|existing|this formation|this layout|previously|"
+        r"follow[- ]?up|keep)\b",
+        text,
+    ):
+        return "follow_up_request"
+    return "straightforward_request"
+
+
+def _routing_metadata(
+    initial_model,
+    model,
+    reason,
+    models_attempted,
+    fallback_used,
+    elapsed_ms,
+    success,
+):
+    return {
+        "initial_model": initial_model,
+        "model": model,
+        "reason": reason,
+        "models_attempted": models_attempted,
+        "fallback_used": fallback_used,
+        "fallback_reason": "invalid_response" if fallback_used else None,
+        "latency_ms": max(0, round(elapsed_ms, 2)),
+        "success": success,
+    }
+
+
+def _log_model_routing(routing, usage=None):
+    print(
+        "[AI model routing] "
+        f"{json.dumps({'routing': routing, 'usage': usage}, ensure_ascii=False)}",
+        flush=True,
+    )
+
+
+def request_routed_model_edit(
+    payload,
+    api_key,
+    default_model=DEFAULT_MODEL,
+    advanced_model=DEFAULT_ADVANCED_MODEL,
+    routing_enabled=False,
+    open_url=urlopen,
+    revision_feedback=None,
+):
+    state, _formation_index, instruction, _layout_context = validate_edit_request(payload)
+    reason = (
+        classify_ai_request(instruction, revision_feedback)
+        if routing_enabled
+        else "routing_disabled"
+    )
+    initial_model = (
+        advanced_model
+        if routing_enabled and reason != "straightforward_request"
+        else default_model
+    )
+    started_at = time.perf_counter()
+    usage = {}
+    models_attempted = [initial_model]
+    fallback_used = False
+
+    def route(model, success):
+        return _routing_metadata(
+            initial_model,
+            model,
+            reason,
+            models_attempted,
+            fallback_used,
+            (time.perf_counter() - started_at) * 1000,
+            success,
+        )
+
+    try:
+        result = request_model_edit(
+            payload,
+            api_key,
+            initial_model,
+            open_url=open_url,
+            revision_feedback=revision_feedback,
+        )
+        _accumulate_usage(usage, result.get("usage"))
+    except ModelResponseError as error:
+        _accumulate_usage(usage, error.usage)
+        should_fallback = (
+            routing_enabled
+            and initial_model == default_model
+            and advanced_model != initial_model
+        )
+        if not should_fallback:
+            raise ModelResponseError(
+                str(error),
+                usage or None,
+                route(initial_model, False),
+            ) from None
+
+        fallback_used = True
+        models_attempted.append(advanced_model)
+        try:
+            result = request_model_edit(
+                payload,
+                api_key,
+                advanced_model,
+                open_url=open_url,
+                revision_feedback=revision_feedback,
+                max_attempts=1,
+            )
+            _accumulate_usage(usage, result.get("usage"))
+        except ModelResponseError as fallback_error:
+            _accumulate_usage(usage, fallback_error.usage)
+            raise ModelResponseError(
+                str(fallback_error),
+                usage or None,
+                route(advanced_model, False),
+            ) from None
+        except ModelServiceError as fallback_error:
+            _accumulate_usage(usage, fallback_error.usage)
+            raise ModelServiceError(
+                str(fallback_error),
+                usage or None,
+                route(advanced_model, False),
+            ) from None
+        final_model = advanced_model
+    except ModelServiceError as error:
+        _accumulate_usage(usage, error.usage)
+        raise ModelServiceError(
+            str(error),
+            usage or None,
+            route(initial_model, False),
+        ) from None
+    else:
+        final_model = initial_model
+
+    if usage:
+        result["usage"] = usage
+    result["routing"] = route(final_model, True)
+    return result
 
 
 class AppHandler(SimpleHTTPRequestHandler):
@@ -1611,18 +2399,33 @@ class AppHandler(SimpleHTTPRequestHandler):
             self.send_json(400, {"error": str(error)})
             return
 
+        edit_started_at = time.perf_counter()
         deterministic_result = (
-            deterministic_edit_for_instruction(state, instruction)
+            deterministic_edit_for_instruction(
+                state,
+                instruction,
+                _layout_context,
+            )
             if revision_feedback is None
             else None
         )
         if deterministic_result is not None:
             deterministic_result["source"] = "deterministic"
+            deterministic_result["routing"] = _routing_metadata(
+                None,
+                None,
+                "deterministic_shortcut",
+                [],
+                False,
+                (time.perf_counter() - edit_started_at) * 1000,
+                True,
+            )
             print(
                 "[AI edit source=deterministic ops] "
                 f"{json.dumps(deterministic_result['ops'], ensure_ascii=False)}",
                 flush=True,
             )
+            _log_model_routing(deterministic_result["routing"])
             self.send_json(200, deterministic_result)
             return
 
@@ -1631,32 +2434,54 @@ class AppHandler(SimpleHTTPRequestHandler):
             self.send_json(503, {"error": "OPENROUTER_API_KEY is not configured in .env."})
             return
 
+        routing_enabled = os.environ.get(
+            "BLOCKR_AI_ROUTING_ENABLED", ""
+        ).strip().lower() in {"1", "true", "yes"}
+        legacy_model = (
+            os.environ.get("OPENROUTER_MODEL", "").strip() or DEFAULT_MODEL
+        )
+        default_model = (
+            os.environ.get("OPENROUTER_DEFAULT_MODEL", "").strip() or legacy_model
+            if routing_enabled
+            else legacy_model
+        )
+        advanced_model = (
+            os.environ.get("OPENROUTER_ADVANCED_MODEL", "").strip()
+            or DEFAULT_ADVANCED_MODEL
+        )
         try:
-            result = request_model_edit(
+            result = request_routed_model_edit(
                 payload,
                 api_key,
-                os.environ.get("OPENROUTER_MODEL", DEFAULT_MODEL).strip() or DEFAULT_MODEL,
+                default_model=default_model,
+                advanced_model=advanced_model,
+                routing_enabled=routing_enabled,
                 revision_feedback=revision_feedback,
             )
         except ModelResponseError as error:
-            message = (
-                str(error)
-                if "color must be one of:" in str(error)
-                else MODEL_FORMAT_ERROR
-            )
-            body = {"error": message}
+            body = {"ops": [], "message": str(error)}
             if error.usage:
                 body["usage"] = error.usage
+            if error.routing:
+                body["routing"] = error.routing
+                _log_model_routing(error.routing, error.usage)
             self.send_json(502, body)
             return
         except ModelServiceError as error:
-            self.send_json(502, {"error": str(error)})
+            body = {"ops": [], "message": str(error)}
+            if error.usage:
+                body["usage"] = error.usage
+            if error.routing:
+                body["routing"] = error.routing
+                _log_model_routing(error.routing, error.usage)
+            self.send_json(502, body)
             return
         except EditRequestError as error:
             self.send_json(400, {"error": str(error)})
             return
 
         result["source"] = "model"
+        _log_model_routing(result["routing"], result.get("usage"))
         print(
             "[AI edit source=model ops] "
             f"{json.dumps(result['ops'], ensure_ascii=False)}",

@@ -1,0 +1,18 @@
+services:
+  - type: web
+    name: blockr
+    runtime: python
+    plan: free
+    buildCommand: echo "No build step required"
+    startCommand: python3 server.py
+    envVars:
+      - key: HOST
+        value: 0.0.0.0
+      - key: BLOCKR_REQUIRE_ACCESS_CODE
+        value: "true"
+      - key: BLOCKR_ACCESS_CODE
+        sync: false
+      - key: OPENROUTER_API_KEY
+        sync: false
+      - key: OPENROUTER_MODEL
+        value: openai/gpt-4o-mini

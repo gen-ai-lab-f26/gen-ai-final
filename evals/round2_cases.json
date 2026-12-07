@@ -1,0 +1,130 @@
+{
+  "representative_case_ids": [
+    "A1", "A2", "A4", "A7", "B5",
+    "C4", "D1", "D2", "D4", "E1",
+    "E3", "G2", "H2", "H4", "I4"
+  ],
+  "scenarios": [
+    {
+      "id": "R2-01",
+      "name": "Complex centered grid with named dancers together",
+      "fixture": "messy_v",
+      "steps": [
+        {
+          "prompt": "Put all 16 dancers into four centered rows of four, with Dakota and Alex next to each other in the downstage row.",
+          "expected_outcome": "accepted",
+          "checks": [
+            {"type": "count", "expected": 16},
+            {"type": "layout", "kind": "grid", "rows": 4, "columns": 4, "centered": true},
+            {"type": "equal_gaps", "scope": "rows_and_columns", "toleranceFt": 0.1},
+            {"type": "adjacent_dancers", "dancers": ["Dakota", "Alex"], "row": "front"}
+          ]
+        }
+      ]
+    },
+    {
+      "id": "R2-02",
+      "name": "Contextual front-row adjustment",
+      "fixture": "messy_v",
+      "steps": [
+        {
+          "prompt": "Make a 4 by 4 grid.",
+          "expected_outcome": "accepted",
+          "checks": [
+            {"type": "layout", "kind": "grid", "rows": 4, "columns": 4}
+          ]
+        },
+        {
+          "prompt": "Keep everyone else exactly where they are, but spread the front row farther apart.",
+          "expected_outcome": "accepted",
+          "checks": [
+            {"type": "only_intended_moved", "dancers": "front_row"},
+            {"type": "front_row_spread", "minimumIncreaseFt": 0.5},
+            {"type": "equal_gaps", "scope": "rows", "toleranceFt": 0.1}
+          ]
+        }
+      ]
+    },
+    {
+      "id": "R2-03",
+      "name": "Preserve shape while adding dancers",
+      "fixture": "s1_grid16",
+      "steps": [
+        {
+          "prompt": "Make a V.",
+          "expected_outcome": "accepted",
+          "checks": [
+            {"type": "v_arms", "toleranceFt": 0.2, "downstage_tip": true},
+            {"type": "count", "expected": 16}
+          ]
+        },
+        {
+          "prompt": "Keep the same V shape and add two dancers to its arms.",
+          "expected_outcome": "accepted",
+          "checks": [
+            {"type": "count", "expected": 18},
+            {"type": "v_arms", "toleranceFt": 0.2, "downstage_tip": true},
+            {"type": "nobody_else_moved", "except": []}
+          ]
+        }
+      ]
+    },
+    {
+      "id": "R2-04",
+      "name": "Contradictory movement request",
+      "fixture": "s1_grid16",
+      "steps": [
+        {
+          "prompt": "Move Maya 4 feet to stage right, but keep her exactly where she is.",
+          "expected_outcome": ["clarification", "refusal"],
+          "checks": [
+            {"type": "clarification_or_refusal"},
+            {"type": "unchanged"},
+            {"type": "human_message"}
+          ]
+        }
+      ]
+    },
+    {
+      "id": "R2-05",
+      "name": "Unclear instruction",
+      "fixture": "s1_grid16",
+      "steps": [
+        {
+          "prompt": "Can you make it more interesting?",
+          "expected_outcome": ["clarification", "refusal"],
+          "checks": [
+            {"type": "clarification_or_refusal"},
+            {"type": "unchanged"},
+            {"type": "human_message"}
+          ]
+        }
+      ]
+    },
+    {
+      "id": "R2-06",
+      "name": "Accept, sequence, save, reload, and manually edit",
+      "fixture": "s1_grid16",
+      "integration": true,
+      "steps": [
+        {
+          "prompt": "Make a circle.",
+          "expected_outcome": "accepted",
+          "checks": [
+            {"type": "circle", "centroidToleranceFt": 1},
+            {"type": "count", "expected": 16}
+          ]
+        },
+        {
+          "prompt": "Add a new formation and arrange everyone in a straight line.",
+          "expected_outcome": "accepted",
+          "checks": [
+            {"type": "formation_count", "expected": 2},
+            {"type": "layout", "kind": "line"},
+            {"type": "count", "expected": 16}
+          ]
+        }
+      ]
+    }
+  ]
+}

@@ -1,3 +1,6 @@
+import base64
+import binascii
+import hmac
 import json
 import math
 import os
@@ -6,10 +9,25 @@ from functools import partial
 from http.server import SimpleHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.error import HTTPError, URLError
+from urllib.parse import unquote, urlsplit
 from urllib.request import Request, urlopen
 
 
 ROOT = Path(__file__).resolve().parent
+STATIC_FILES = {
+    "index.html",
+    "styles.css",
+    "geometry.js",
+    "units.js",
+    "performance-library.js",
+    "geometry-issue-ui.js",
+    "app.js",
+    "assets/blockr-logo-dark.svg",
+    "assets/blockr-logo-light.svg",
+    "assets/blockr-mark-dark.svg",
+    "assets/blockr-mark-light.svg",
+}
+STATIC_NOT_FOUND = ROOT / "__blockr_static_file_not_found__"
 OPENROUTER_URL = "https://openrouter.ai/api/v1/chat/completions"
 DEFAULT_MODEL = "openai/gpt-4o-mini"
 MAX_REQUEST_BYTES = 2_000_000
@@ -47,7 +65,9 @@ class EditRequestError(ValueError):
 
 
 class ModelResponseError(ValueError):
-    pass
+    def __init__(self, message, usage=None):
+        super().__init__(message)
+        self.usage = usage
 
 
 class ModelServiceError(RuntimeError):
@@ -74,6 +94,26 @@ def load_dotenv(path):
             value = value[1:-1]
         if name not in os.environ:
             os.environ[name] = value
+
+
+def access_code_required():
+    return os.environ.get("BLOCKR_REQUIRE_ACCESS_CODE", "").strip().lower() in {
+        "1",
+        "true",
+        "yes",
+    }
+
+
+def validate_runtime_configuration():
+    if not access_code_required():
+        return
+    access_code = os.environ.get("BLOCKR_ACCESS_CODE", "").strip()
+    if not access_code:
+        raise RuntimeError(
+            "BLOCKR_ACCESS_CODE is required when BLOCKR_REQUIRE_ACCESS_CODE is enabled."
+        )
+    if len(access_code) < 16:
+        raise RuntimeError("BLOCKR_ACCESS_CODE must be at least 16 characters.")
 
 
 def _finite_number(value):
@@ -324,14 +364,21 @@ def validate_model_edit(
         operation_name = operation["op"]
         operation_keys = {
             "swap": ({"op", "a", "b"}, set()),
+            "move": ({"op", "dancers", "distanceFt", "direction"}, set()),
             "move_group_to": ({"op", "dancers", "region"}, set()),
             "layout": (
                 {"op", "kind", "dancers"},
-                {"rows", "cols", "perRow", "spacingFt", "extent", "anchor"},
+                {
+                    "rows", "cols", "perRow", "spacingFt", "extent", "anchor",
+                    "adjacentPairs",
+                },
             ),
             "distribute_rows": ({"op", "dancers"}, {"toleranceFt"}),
             "distribute_columns": ({"op", "dancers"}, {"toleranceFt"}),
-            "v": ({"op", "dancers"}, {"openingAngleDeg", "tip"}),
+            "v": (
+                {"op", "dancers"},
+                {"openingAngleDeg", "tip", "perSide", "tipDancer"},
+            ),
             "tidy": ({"op", "dancers", "shape"}, set()),
             "scale": ({"op", "dancers", "factor"}, {"about"}),
             "compact": ({"op", "dancers"}, set()),
@@ -368,6 +415,20 @@ def validate_model_edit(
                 raise ModelResponseError(f"Operation {index} swap names unknown dancers.")
             if operation["a"] == operation["b"]:
                 raise ModelResponseError(f"Operation {index} swap requires two different dancers.")
+        elif operation_name == "move":
+            _validate_operation_number(
+                operation["distanceFt"],
+                f"Operation {index} distanceFt",
+                minimum=0,
+            )
+            if operation["distanceFt"] == 0:
+                raise ModelResponseError(f"Operation {index} distanceFt must be positive.")
+            if operation["direction"] not in {
+                "forward", "back", "stage_left", "stage_right"
+            }:
+                raise ModelResponseError(
+                    f"Operation {index} direction must be forward, back, stage_left, or stage_right."
+                )
         elif operation_name == "move_group_to":
             if not isinstance(operation["region"], str) or operation["region"] not in allowed_regions:
                 raise ModelResponseError(f"Operation {index} has an unsupported region.")
@@ -441,6 +502,51 @@ def validate_model_edit(
                 }
             ):
                 raise ModelResponseError(f"Operation {index} has an unsupported layout anchor.")
+            if "adjacentPairs" in operation:
+                pairs = operation["adjacentPairs"]
+                if not isinstance(pairs, list) or not pairs:
+                    raise ModelResponseError(
+                        f"Operation {index} adjacentPairs must be a non-empty array."
+                    )
+                paired_names = set()
+                for pair in pairs:
+                    if (
+                        not isinstance(pair, dict)
+                        or not {"dancers"}.issubset(pair)
+                        or not set(pair).issubset({"dancers", "row"})
+                    ):
+                        raise ModelResponseError(
+                            f"Operation {index} has an invalid adjacent dancer pair."
+                        )
+                    pair_names = pair["dancers"]
+                    if (
+                        not isinstance(pair_names, list)
+                        or len(pair_names) != 2
+                        or any(
+                            not isinstance(name, str) or name not in dancer_names
+                            for name in pair_names
+                        )
+                        or pair_names[0] == pair_names[1]
+                    ):
+                        raise ModelResponseError(
+                            f"Operation {index} adjacent pair must contain two different known dancers."
+                        )
+                    if paired_names.intersection(pair_names):
+                        raise ModelResponseError(
+                            f"Operation {index} adjacent pairs cannot reuse dancers."
+                        )
+                    paired_names.update(pair_names)
+                    if names is not None and not set(pair_names).issubset(names):
+                        raise ModelResponseError(
+                            f"Operation {index} adjacent dancers must be included in the layout selection."
+                        )
+                    if "row" in pair and (
+                        not isinstance(pair["row"], str)
+                        or pair["row"] not in {"front", "back"}
+                    ):
+                        raise ModelResponseError(
+                            f"Operation {index} adjacent pair row must be front or back."
+                        )
         elif operation_name in {"distribute_rows", "distribute_columns"}:
             if "toleranceFt" in operation:
                 _validate_operation_number(
@@ -462,6 +568,46 @@ def validate_model_edit(
                 raise ModelResponseError(
                     f"Operation {index} tip must be downstage or upstage."
                 )
+            tip_dancer = operation.get("tipDancer")
+            if tip_dancer is not None:
+                if not isinstance(tip_dancer, str) or tip_dancer not in dancer_names:
+                    raise ModelResponseError(
+                        f"Operation {index} tipDancer must name a roster dancer."
+                    )
+                selector = operation["dancers"]
+                if isinstance(selector, list) and tip_dancer not in selector:
+                    raise ModelResponseError(
+                        f"Operation {index} tipDancer must be included in dancers."
+                    )
+                if selector == "selected" and tip_dancer not in selected_names:
+                    raise ModelResponseError(
+                        f"Operation {index} tipDancer must be selected."
+                    )
+            per_side = operation.get("perSide")
+            if per_side is not None:
+                if (
+                    not isinstance(per_side, int)
+                    or isinstance(per_side, bool)
+                    or not 1 <= per_side <= 14
+                ):
+                    raise ModelResponseError(
+                        f"Operation {index} perSide must be from 1 to 14."
+                    )
+                selector = operation["dancers"]
+                selected_count = (
+                    len(selector)
+                    if isinstance(selector, list)
+                    else len(dancer_names)
+                    if selector == "all"
+                    else len(selected_names)
+                    if selector == "selected"
+                    else None
+                )
+                if selected_count is not None and selected_count < 2 * per_side + 1:
+                    raise ModelResponseError(
+                        f"Operation {index} perSide needs a tip and at least "
+                        f"{per_side} dancers on each arm."
+                    )
         elif operation_name == "tidy":
             if not isinstance(operation["shape"], str) or operation["shape"] not in {
                 "v", "line", "circle", "x", "diamond", "grid"
@@ -644,6 +790,21 @@ def deterministic_edit_for_instruction(state, instruction):
         }
 
     normalized = instruction.lower()
+    if (
+        re.search(r"\bfront\s+(?:row|line)\b", normalized)
+        and re.search(r"\b(?:spread|widen|farther apart|further apart|more space)\b", normalized)
+    ):
+        return {
+            "ops": [
+                {
+                    "op": "scale",
+                    "dancers": "front row",
+                    "factor": 1.25,
+                    "about": "centroid",
+                }
+            ],
+            "explanation": "Spread the front row farther apart.",
+        }
     asks_even_spacing = re.search(
         r"\b(?:even(?:ly)?|equal(?:ly)?|uniform(?:ly)?|spacing|spaced|space)\b",
         normalized,
@@ -731,14 +892,14 @@ def _request_model_content(messages, model, api_key, open_url, use_json_mode=Tru
                 "[AI provider] JSON mode is unsupported for this model; retrying without response_format.",
                 flush=True,
             )
-            content, _ = _request_model_content(
+            content, _, usage = _request_model_content(
                 messages,
                 model,
                 api_key,
                 open_url,
                 use_json_mode=False,
             )
-            return content, False
+            return content, False, usage
         raise ModelServiceError(f"Model provider returned HTTP {error.code}.") from None
     except (TimeoutError, URLError):
         raise ModelServiceError("Could not reach the model provider.") from None
@@ -752,7 +913,19 @@ def _request_model_content(messages, model, api_key, open_url, use_json_mode=Tru
         raise ModelServiceError("Model provider returned an invalid response envelope.") from None
     if not isinstance(content, str):
         raise ModelServiceError("Model provider returned a non-text model reply.")
-    return content, use_json_mode
+    usage_data = envelope.get("usage")
+    usage = {}
+    if isinstance(usage_data, dict):
+        for key in ("cost", "prompt_tokens", "completion_tokens", "total_tokens"):
+            value = usage_data.get(key)
+            if (
+                isinstance(value, (int, float))
+                and not isinstance(value, bool)
+                and math.isfinite(value)
+                and value >= 0
+            ):
+                usage[key] = value
+    return content, use_json_mode, usage or None
 
 
 def request_model_edit(payload, api_key, model=DEFAULT_MODEL, open_url=urlopen):
@@ -777,13 +950,19 @@ def request_model_edit(payload, api_key, model=DEFAULT_MODEL, open_url=urlopen):
         "formation count, selected formation, selected dancers, and allowed color IDs. "
         "A new dancer or formation created by an operation may be targeted by later operations "
         "in the same reply. Operations: layout(dancers, kind, rows?, cols?, perRow?, spacingFt?, "
-        "extent?, anchor?), where kind is grid, rows, circle, arc, wedge, diamond, x, "
+        "extent?, anchor?, adjacentPairs?), where kind is grid, rows, circle, arc, wedge, diamond, x, "
         "or line; grid requires rows and cols; rows requires rows and/or perRow; extent is "
         "current, wide, or tight; anchor is current, upstage, downstage, stage_left, "
-        "stage_right, or center. distribute_rows(dancers, toleranceFt?) and "
+        "stage_right, or center. For named dancers who must stay adjacent in a grid, use "
+        'adjacentPairs:[{"dancers":["Maya","Jo"],"row":"front"}]; each dancer may appear '
+        "in only one pair. distribute_rows(dancers, toleranceFt?) and "
         "distribute_columns(dancers, toleranceFt?) evenly distribute existing groups. "
-        "v(dancers, openingAngleDeg=90, tip=downstage) creates a V. Use tip=upstage for an "
-        "inverted V or a tip upstage/back. tidy(dancers, shape) straightens and evens an "
+        "v(dancers, openingAngleDeg=90, tip=downstage, perSide?, tipDancer?) creates a V "
+        "with one dancer on the shared tip and the remaining dancers divided between both arms. "
+        "For an even roster, the arms may differ by one dancer. Use perSide=N for exactly N "
+        "dancers on each arm; any extra selected dancers stay where they are. Use tipDancer "
+        "when a named dancer should occupy the tip. Use tip=upstage for an inverted V or a "
+        "tip upstage/back. tidy(dancers, shape) straightens and evens an "
         "existing line, circle, x, diamond, grid, or V. scale(dancers, factor, about=centroid) "
         "scales the group as one rigid shape; about may be centroid or stage center. "
         "compact(dancers) makes the selected group tighter. rings(dancers, count=2) makes "
@@ -794,6 +973,14 @@ def request_model_edit(payload, api_key, model=DEFAULT_MODEL, open_url=urlopen):
         "add as many as fit. New dancers receive the default color and an open position in "
         "every formation. add_formation(copyFrom=current, name?, position=after current) "
         "copies the selected formation and makes the new formation current for later ops. "
+        "move(dancers, distanceFt, direction) moves the selected group by that exact distance "
+        "in one direction; direction is forward (downstage), back (upstage), stage_left, or "
+        "stage_right. Examples: \"move the front row 3 feet forward\" -> "
+        "{\"ops\":[{\"op\":\"move\",\"dancers\":\"front row\",\"distanceFt\":3,"
+        "\"direction\":\"forward\"}],\"explanation\":\"Move the front row 3 feet forward.\"}; "
+        "\"move Maya 4 feet to stage right\" -> "
+        "{\"ops\":[{\"op\":\"move\",\"dancers\":[\"Maya\"],\"distanceFt\":4,"
+        "\"direction\":\"stage_right\"}],\"explanation\":\"Move Maya 4 feet toward stage right.\"}. "
         "remove_dancers(dancers) removes exact roster names or an allowed selector from the "
         "roster and every formation. "
         "set_color(dancers, color) recolors selected dancers; color must be one of the "
@@ -813,6 +1000,11 @@ def request_model_edit(payload, api_key, model=DEFAULT_MODEL, open_url=urlopen):
         '"explanation":"Spread across the stage."}; '
         '"Make a V" -> {"ops":[{"op":"v","dancers":"all","openingAngleDeg":90,'
         '"tip":"downstage"}],"explanation":"Make a V facing the audience."}; '
+        '"Make a V with Maya at the front" -> {"ops":[{"op":"v","dancers":"all",'
+        '"tip":"downstage","tipDancer":"Maya"}],"explanation":"Put Maya on the V tip."}; '
+        '"Make a V with five dancers on each side and a leader in front" -> '
+        '{"ops":[{"op":"v","dancers":"all","perSide":5,"tip":"downstage"}],'
+        '"explanation":"Make two five-dancer arms with a leader on the shared tip."}; '
         '"clean up the V" -> {"ops":[{"op":"tidy","shape":"v","dancers":"all"}],'
         '"explanation":"Straighten and evenly space the V."}; '
         '"make a double circle" -> {"ops":[{"op":"rings","dancers":"all","count":2}],'
@@ -873,14 +1065,18 @@ def request_model_edit(payload, api_key, model=DEFAULT_MODEL, open_url=urlopen):
         {"role": "user", "content": user_message},
     ]
     use_json_mode = True
+    total_usage = {}
     for attempt in (1, 2):
-        raw_reply, use_json_mode = _request_model_content(
+        raw_reply, use_json_mode, usage = _request_model_content(
             messages,
             model,
             api_key,
             open_url,
             use_json_mode=use_json_mode,
         )
+        if usage:
+            for key, value in usage.items():
+                total_usage[key] = total_usage.get(key, 0) + value
         parsed = _UNPARSED
         try:
             parsed = parse_model_reply(raw_reply)
@@ -905,7 +1101,7 @@ def request_model_edit(payload, api_key, model=DEFAULT_MODEL, open_url=urlopen):
                 )
             _log_model_reply(attempt, raw_reply, parsed, error)
             if attempt == 2:
-                raise ModelResponseError(str(error)) from None
+                raise ModelResponseError(str(error), total_usage or None) from None
             messages = [
                 *messages,
                 {"role": "assistant", "content": raw_reply},
@@ -920,6 +1116,8 @@ def request_model_edit(payload, api_key, model=DEFAULT_MODEL, open_url=urlopen):
             ]
         else:
             _log_model_reply(attempt, raw_reply, parsed)
+            if total_usage:
+                result["usage"] = total_usage
             return result
     raise ModelResponseError("The model reply remained invalid after one retry.")
 
@@ -939,7 +1137,58 @@ class AppHandler(SimpleHTTPRequestHandler):
         self.end_headers()
         self.wfile.write(body)
 
+    def translate_path(self, path):
+        relative_path = unquote(urlsplit(path).path).lstrip("/") or "index.html"
+        requested_path = (ROOT / relative_path).resolve()
+        allowed_paths = {(ROOT / item).resolve() for item in STATIC_FILES}
+        if requested_path in allowed_paths:
+            return str(requested_path)
+        return str(STATIC_NOT_FOUND)
+
+    def has_valid_access(self):
+        if not access_code_required():
+            return True
+        access_code = os.environ.get("BLOCKR_ACCESS_CODE", "").strip()
+        authorization = self.headers.get("Authorization", "")
+        scheme, separator, encoded_credentials = authorization.partition(" ")
+        if not access_code or not separator or scheme.lower() != "basic":
+            return False
+        try:
+            credentials = base64.b64decode(
+                encoded_credentials, validate=True
+            ).decode("utf-8")
+        except (binascii.Error, UnicodeDecodeError, ValueError):
+            return False
+        _username, separator, password = credentials.partition(":")
+        return bool(separator) and hmac.compare_digest(
+            password.encode("utf-8"),
+            access_code.encode("utf-8"),
+        )
+
+    def require_access(self):
+        if self.has_valid_access():
+            return True
+        self.send_response(401)
+        self.send_header(
+            "WWW-Authenticate",
+            'Basic realm="Blockr testers", charset="UTF-8"',
+        )
+        self.send_header("Cache-Control", "no-store")
+        self.send_header("Content-Length", "0")
+        self.end_headers()
+        return False
+
+    def do_GET(self):
+        if self.require_access():
+            super().do_GET()
+
+    def do_HEAD(self):
+        if self.require_access():
+            super().do_HEAD()
+
     def do_POST(self):
+        if not self.require_access():
+            return
         if self.path == "/api/edit/audit":
             try:
                 content_length = int(self.headers.get("Content-Length", "0"))
@@ -1028,7 +1277,10 @@ class AppHandler(SimpleHTTPRequestHandler):
                 if "color must be one of:" in str(error)
                 else MODEL_FORMAT_ERROR
             )
-            self.send_json(502, {"error": message})
+            body = {"error": message}
+            if error.usage:
+                body["usage"] = error.usage
+            self.send_json(502, body)
             return
         except ModelServiceError as error:
             self.send_json(502, {"error": str(error)})
@@ -1042,12 +1294,14 @@ class AppHandler(SimpleHTTPRequestHandler):
 
 def main():
     load_dotenv(ROOT / ".env")
+    validate_runtime_configuration()
+    host = os.environ.get("HOST", "127.0.0.1").strip() or "127.0.0.1"
     port = int(os.environ.get("PORT", "8000"))
     server = ThreadingHTTPServer(
-        ("127.0.0.1", port),
+        (host, port),
         partial(AppHandler, directory=str(ROOT)),
     )
-    print(f"Serving Blockr at http://127.0.0.1:{port}")
+    print(f"Serving Blockr on {host}:{port}")
     try:
         server.serve_forever()
     except KeyboardInterrupt:

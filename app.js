@@ -400,6 +400,21 @@ function synchronizeFormationPositions() {
   });
 }
 
+function ensureFormationPositions() {
+  stageBlockingState.formations.forEach((formation) => {
+    formation.positions = FormationGeometry.sanitizePositions(
+      formation.positions,
+      stageBlockingState.dancers,
+      stageBlockingState.stage,
+    );
+    stageBlockingState.dancers.forEach((dancer) => {
+      if (!formation.positions[dancer.id]) {
+        formation.positions[dancer.id] = findOpenPosition(formation);
+      }
+    });
+  });
+}
+
 function getCurrentFormation() {
   return stageBlockingState.formations[selectedFormationIndex];
 }
@@ -913,9 +928,10 @@ function setAIStatus(message, isError = false) {
 }
 
 function validateAIEditResponse(response) {
+  const allowedResponseKeys = ["ops", "explanation", "usage"];
   if (
     !isRecord(response) ||
-    Object.keys(response).length !== 2 ||
+    Object.keys(response).some((key) => !allowedResponseKeys.includes(key)) ||
     !Object.prototype.hasOwnProperty.call(response, "ops") ||
     !Object.prototype.hasOwnProperty.call(response, "explanation") ||
     !Array.isArray(response.ops)
@@ -924,6 +940,18 @@ function validateAIEditResponse(response) {
   }
   if (typeof response.explanation !== "string") {
     throw new Error(AI_FORMAT_ERROR);
+  }
+  if ("usage" in response) {
+    const usageKeys = ["cost", "prompt_tokens", "completion_tokens", "total_tokens"];
+    if (
+      !isRecord(response.usage) ||
+      Object.keys(response.usage).some((key) => !usageKeys.includes(key)) ||
+      Object.values(response.usage).some(
+        (value) => typeof value !== "number" || !Number.isFinite(value) || value < 0,
+      )
+    ) {
+      throw new Error(AI_FORMAT_ERROR);
+    }
   }
 
   const dancerNames = new Set(stageBlockingState.dancers.map((dancer) => dancer.name));
@@ -971,11 +999,36 @@ function validateAIEditResponse(response) {
     ) {
       throw new Error(AI_FORMAT_ERROR);
     }
+    if ("adjacentPairs" in operation) {
+      const pairs = operation.adjacentPairs;
+      const pairedNames = new Set();
+      if (!Array.isArray(pairs) || pairs.length === 0) {
+        throw new Error(AI_FORMAT_ERROR);
+      }
+      pairs.forEach((pair) => {
+        if (
+          !isRecord(pair) ||
+          !Array.isArray(pair.dancers) ||
+          pair.dancers.length !== 2 ||
+          pair.dancers.some((name) => typeof name !== "string" || !dancerNames.has(name)) ||
+          pair.dancers[0] === pair.dancers[1] ||
+          Object.keys(pair).some((key) => !["dancers", "row"].includes(key)) ||
+          ("row" in pair && !["front", "back"].includes(pair.row)) ||
+          pair.dancers.some((name) => pairedNames.has(name)) ||
+          (Array.isArray(selector) && pair.dancers.some((name) => !selector.includes(name)))
+        ) {
+          throw new Error(AI_FORMAT_ERROR);
+        }
+        pair.dancers.forEach((name) => pairedNames.add(name));
+      });
+    }
   });
-  return {
+  const validatedResponse = {
     ops: response.ops,
     explanation: response.explanation.replace(/\s+/g, " ").trim(),
   };
+  if ("usage" in response) validatedResponse.usage = response.usage;
+  return validatedResponse;
 }
 
 function resetAIPreview() {
@@ -1948,7 +2001,7 @@ function restorePerformanceLibrary() {
     loadedState.performanceName = saved.performanceName || loadedState.performanceName;
     Object.assign(stageBlockingState, loadedState);
     stageLayout = null;
-    synchronizeFormationPositions();
+    ensureFormationPositions();
     selectedFormationIndex =
       Number.isInteger(saved.selectedFormationIndex) &&
       saved.selectedFormationIndex >= 0 &&
@@ -2293,7 +2346,6 @@ function renderStage() {
   stageContext.clearRect(0, 0, width, height);
 
   stageLayout = getStageLayout(width, height);
-  synchronizeFormationPositions();
   const { stageWidth, stageHeight, wingWidth, left, top, groupTop, labelGap } = stageLayout;
   const stageWidthFt = stageBlockingState.stage.widthFt;
   const stageDepthFt = stageBlockingState.stage.depthFt;
@@ -3199,7 +3251,7 @@ function applyLoadedState(loadedState, formationIndex = 0) {
   setAIStatus("");
   Object.assign(stageBlockingState, loadedState);
   stageLayout = null;
-  synchronizeFormationPositions();
+  ensureFormationPositions();
   selectedFormationIndex = Math.max(
     0,
     Math.min(formationIndex, stageBlockingState.formations.length - 1),

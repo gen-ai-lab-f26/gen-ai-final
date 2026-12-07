@@ -1,0 +1,1 @@
+Round 2 full run: 12/15 representative cases and 4/6 scenarios passed; 43/54 requests passed. Provider-reported cost: 0.010315 (reported). Detailed report: `evals/results/20261206T1915440500_round2.md` (2026-12-06T19:15:44-0500).

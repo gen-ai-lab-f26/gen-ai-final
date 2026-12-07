@@ -1,11 +1,16 @@
+import base64
 import io
 import json
 import os
 import tempfile
+import threading
 import unittest
 from contextlib import redirect_stdout
+from functools import partial
+from http.server import ThreadingHTTPServer
 from unittest.mock import patch
 from urllib.error import HTTPError
+from urllib.request import Request, urlopen
 
 from server import (
     AppHandler,
@@ -16,7 +21,9 @@ from server import (
     request_model_edit,
     validate_edit_request,
     validate_model_edit,
+    validate_runtime_configuration,
     load_dotenv,
+    main,
 )
 
 
@@ -81,6 +88,120 @@ class MockResponse:
 
 
 class EditApiTests(unittest.TestCase):
+    def test_static_handler_only_exposes_app_assets(self):
+        handler = object.__new__(AppHandler)
+        root = os.path.dirname(os.path.abspath(__file__))
+        self.assertEqual(handler.translate_path("/"), os.path.join(root, "index.html"))
+        for path in ("/.env", "/server.py", "/README.md", "/evals/cases.json"):
+            with self.subTest(path=path):
+                self.assertEqual(
+                    handler.translate_path(path),
+                    os.path.join(root, "__blockr_static_file_not_found__"),
+                )
+
+    def test_shared_access_code_is_required_and_checked_as_basic_auth(self):
+        with patch.dict(
+            os.environ,
+            {
+                "BLOCKR_REQUIRE_ACCESS_CODE": "true",
+                "BLOCKR_ACCESS_CODE": "example-tester-code",
+            },
+        ):
+            handler = object.__new__(AppHandler)
+            handler.headers = {
+                "Authorization": "Basic "
+                + base64.b64encode(b"tester:example-tester-code").decode("ascii")
+            }
+            self.assertTrue(handler.has_valid_access())
+            handler.headers = {
+                "Authorization": "Basic "
+                + base64.b64encode(b"tester:wrong-code").decode("ascii")
+            }
+            self.assertFalse(handler.has_valid_access())
+
+        with patch.dict(
+            os.environ,
+            {
+                "BLOCKR_REQUIRE_ACCESS_CODE": "true",
+                "BLOCKR_ACCESS_CODE": "",
+            },
+        ):
+            with self.assertRaisesRegex(RuntimeError, "BLOCKR_ACCESS_CODE is required"):
+                validate_runtime_configuration()
+        with patch.dict(
+            os.environ,
+            {
+                "BLOCKR_REQUIRE_ACCESS_CODE": "true",
+                "BLOCKR_ACCESS_CODE": "too-short",
+            },
+        ):
+            with self.assertRaisesRegex(RuntimeError, "at least 16 characters"):
+                validate_runtime_configuration()
+
+    def test_public_server_requires_access_and_hides_non_app_files(self):
+        class QuietAppHandler(AppHandler):
+            def log_message(self, _format, *_args):
+                pass
+
+        with patch.dict(
+            os.environ,
+            {
+                "BLOCKR_REQUIRE_ACCESS_CODE": "true",
+                "BLOCKR_ACCESS_CODE": "example-tester-code",
+            },
+        ):
+            httpd = ThreadingHTTPServer(
+                ("127.0.0.1", 0),
+                partial(QuietAppHandler, directory=os.path.dirname(os.path.abspath(__file__))),
+            )
+            thread = threading.Thread(target=httpd.serve_forever)
+            thread.start()
+            base_url = f"http://127.0.0.1:{httpd.server_port}"
+
+            def status(path, authorization=None, method="GET"):
+                headers = (
+                    {"Authorization": authorization}
+                    if authorization
+                    else {}
+                )
+                request = Request(f"{base_url}{path}", headers=headers, method=method)
+                try:
+                    with urlopen(request, timeout=2) as response:
+                        if path not in {"/.env", "/server.py"}:
+                            response.read()
+                        return response.status
+                except HTTPError as error:
+                    error.read()
+                    return error.code
+
+            authorized = "Basic " + base64.b64encode(
+                b"tester:example-tester-code"
+            ).decode("ascii")
+            try:
+                self.assertEqual(status("/"), 401)
+                self.assertEqual(status("/", authorized), 200)
+                self.assertEqual(status("/app.js", authorized), 200)
+                self.assertEqual(status("/.env", authorized), 404)
+                self.assertEqual(status("/server.py", authorized), 404)
+                self.assertEqual(status("/api/edit", method="POST"), 401)
+            finally:
+                httpd.shutdown()
+                thread.join(timeout=2)
+                httpd.server_close()
+
+    def test_server_uses_render_host_and_assigned_port(self):
+        with patch.dict(
+            os.environ,
+            {
+                "HOST": "0.0.0.0",
+                "PORT": "12345",
+                "BLOCKR_REQUIRE_ACCESS_CODE": "false",
+            },
+        ), patch("server.ThreadingHTTPServer") as mock_server:
+            with redirect_stdout(io.StringIO()):
+                main()
+        self.assertEqual(mock_server.call_args.args[0], ("0.0.0.0", 12345))
+
     def test_plain_grid_request_is_centered_and_remove_operation_validates(self):
         state = example_payload()["state"]
         result = deterministic_edit_for_instruction(
@@ -142,6 +263,27 @@ class EditApiTests(unittest.TestCase):
             [{"op": "distribute_rows", "dancers": ["Maya", "Jo"]}],
         )
 
+    def test_front_row_spread_uses_group_scale(self):
+        state = example_payload()["state"]
+        instruction = "spread the front row farther apart"
+        result = deterministic_edit_for_instruction(
+            state,
+            instruction,
+        )
+        self.assertEqual(
+            result["ops"],
+            [{
+                "op": "scale",
+                "dancers": "front row",
+                "factor": 1.25,
+                "about": "centroid",
+            }],
+        )
+        self.assertEqual(
+            validate_model_edit(result, state, 0, instruction)["ops"],
+            result["ops"],
+        )
+
     def test_request_requires_selected_formation_and_instruction(self):
         payload = example_payload()
         payload["formationIndex"] = 2
@@ -172,6 +314,26 @@ class EditApiTests(unittest.TestCase):
         self.assertEqual(result["ops"], [{"op": "swap", "a": "Maya", "b": "Jo"}])
         self.assertEqual(result["explanation"], "Maya moved. Closer to Jo.")
 
+    def test_relative_move_requires_positive_distance_and_supported_direction(self):
+        state = example_payload()["state"]
+        operation = {
+            "op": "move",
+            "dancers": ["Maya"],
+            "distanceFt": 4,
+            "direction": "stage_right",
+        }
+        self.assertEqual(
+            validate_model_edit({"ops": [operation]}, state, 0)["ops"],
+            [operation],
+        )
+        for invalid in (
+            {**operation, "distanceFt": 0},
+            {**operation, "distanceFt": -1},
+            {**operation, "direction": "left"},
+        ):
+            with self.subTest(operation=invalid), self.assertRaises(ModelResponseError):
+                validate_model_edit({"ops": [invalid]}, state, 0)
+
     def test_selector_operations_validate_and_require_selected_context(self):
         payload = example_payload()
         operations = [
@@ -201,6 +363,30 @@ class EditApiTests(unittest.TestCase):
             )["ops"][0]["dancers"],
             "selected",
         )
+
+    def test_adjacent_pairs_require_distinct_selected_known_dancers(self):
+        state = example_payload()["state"]
+        operation = {
+            "op": "layout",
+            "kind": "grid",
+            "dancers": "all",
+            "rows": 1,
+            "cols": 2,
+            "adjacentPairs": [{"dancers": ["Maya", "Jo"], "row": "front"}],
+        }
+        self.assertEqual(
+            validate_model_edit({"ops": [operation]}, state, 0)["ops"],
+            [operation],
+        )
+        for pair in (
+            {"dancers": ["Maya", "Unknown"]},
+            {"dancers": ["Maya", "Maya"]},
+            {"dancers": ["Maya", "Jo"], "row": "middle"},
+            {"dancers": ["Maya", "Jo"], "unexpected": True},
+        ):
+            invalid_operation = {**operation, "adjacentPairs": [pair]}
+            with self.subTest(pair=pair), self.assertRaises(ModelResponseError):
+                validate_model_edit({"ops": [invalid_operation]}, state, 0)
 
     def test_composable_shape_addition_and_color_operations_validate(self):
         payload = example_payload()
@@ -436,7 +622,10 @@ class EditApiTests(unittest.TestCase):
     def test_invalid_provider_json_is_rejected(self):
         payload = example_payload()
         invalid_reply = '{"ops": }'
-        provider_result = {"choices": [{"message": {"content": invalid_reply}}]}
+        provider_result = {
+            "choices": [{"message": {"content": invalid_reply}}],
+            "usage": {"cost": 0.001, "prompt_tokens": 10, "completion_tokens": 2},
+        }
         calls = []
 
         def fake_open_url(request, timeout):
@@ -444,7 +633,7 @@ class EditApiTests(unittest.TestCase):
             return MockResponse(provider_result)
 
         output = io.StringIO()
-        with redirect_stdout(output), self.assertRaises(ModelResponseError):
+        with redirect_stdout(output), self.assertRaises(ModelResponseError) as raised:
             request_model_edit(
                 payload,
                 "test-key",
@@ -455,6 +644,10 @@ class EditApiTests(unittest.TestCase):
         self.assertIn("invalid JSON", calls[1]["messages"][-1]["content"])
         self.assertIn("[AI model reply raw, attempt 1]", output.getvalue())
         self.assertNotIn("test-key", output.getvalue())
+        self.assertEqual(
+            raised.exception.usage,
+            {"cost": 0.002, "prompt_tokens": 20, "completion_tokens": 4},
+        )
 
     def test_model_reply_with_fences_is_logged_and_validated(self):
         payload = example_payload()
@@ -496,6 +689,43 @@ class EditApiTests(unittest.TestCase):
         self.assertEqual(requests[1]["messages"][-2]["content"], replies[0])
         self.assertIn("unknown op", requests[1]["messages"][-1]["content"])
         self.assertIn("[AI model validation error, attempt 1]", output.getvalue())
+
+    def test_provider_usage_is_aggregated_across_corrective_retry(self):
+        payload = example_payload()
+        replies = [
+            {
+                "choices": [{"message": {"content": '{"ops":[{"op":"teleport"}]}'}}],
+                "usage": {"cost": 0.002, "prompt_tokens": 10, "completion_tokens": 4},
+            },
+            {
+                "choices": [{
+                    "message": {
+                        "content": '{"ops":[{"op":"swap","a":"Maya","b":"Jo"}],'
+                        '"explanation":"Swap."}'
+                    }
+                }],
+                "usage": {"cost": 0.003, "prompt_tokens": 20, "completion_tokens": 5},
+            },
+        ]
+        call_count = 0
+
+        def fake_open_url(_request, timeout):
+            self.assertEqual(timeout, 60)
+            nonlocal call_count
+            response = replies[call_count]
+            call_count += 1
+            return MockResponse(response)
+
+        with redirect_stdout(io.StringIO()):
+            result = request_model_edit(payload, "test-key", open_url=fake_open_url)
+        self.assertEqual(
+            result["usage"],
+            {
+                "cost": 0.005,
+                "prompt_tokens": 30,
+                "completion_tokens": 9,
+            },
+        )
 
     def test_edit_audit_logs_ops_resolved_names_and_assertion_failures(self):
         audit = {

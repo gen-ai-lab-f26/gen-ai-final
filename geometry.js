@@ -1180,29 +1180,30 @@ function buildLayoutPattern(kind, count, parameters) {
     });
     addLayoutPath(pattern, points, count);
   } else if (kind === "wedge" || kind === "v") {
-    const leftCount = Math.ceil((count + 1) / 2);
-    const rightCount = count - leftCount;
-    const leftEnd = leftCount - 1;
-    addLayoutPath(
-      pattern,
-      [
-        { x: 0, y: 0 },
-        { x: -leftEnd / 2, y: (leftEnd * Math.sqrt(3)) / 2 },
-      ],
-      leftCount,
-    );
-    if (rightCount > 0) {
-      const firstDistance = 1;
-      const lastDistance = rightCount;
-      addLayoutPath(
-        pattern,
-        [
-          { x: firstDistance / 2, y: (firstDistance * Math.sqrt(3)) / 2 },
-          { x: lastDistance / 2, y: (lastDistance * Math.sqrt(3)) / 2 },
-        ],
-        rightCount,
-      );
+    const tipIndex = pattern.slots.length;
+    pattern.slots.push(center);
+    const leftCount = Math.floor((count - 1) / 2);
+    const rightCount = count - 1 - leftCount;
+    const leftIndices = [tipIndex];
+    const rightIndices = [tipIndex];
+    for (let distance = 1; distance <= leftCount; distance += 1) {
+      leftIndices.push(pattern.slots.length);
+      pattern.slots.push({
+        x: -distance / Math.SQRT2,
+        y: -distance / Math.SQRT2,
+      });
     }
+    for (let distance = 1; distance <= rightCount; distance += 1) {
+      rightIndices.push(pattern.slots.length);
+      pattern.slots.push({
+        x: distance / Math.SQRT2,
+        y: -distance / Math.SQRT2,
+      });
+    }
+    pattern.spacingGroups.push(
+      { indices: leftIndices, closed: false },
+      { indices: rightIndices, closed: false },
+    );
   } else if (kind === "diamond") {
     const half = count / (4 * Math.SQRT2);
     addLayoutPath(
@@ -1383,6 +1384,113 @@ function minimumTravelAssignment(positions, dancers, slots) {
   return assignment;
 }
 
+function minimumTravelGridAssignment(
+  positions,
+  dancers,
+  slots,
+  rows,
+  columns,
+  adjacentPairs = [],
+) {
+  const dancerIndexes = new Map(
+    dancers.map((dancerId, index) => [dancerId, index]),
+  );
+  const assignment = Array(dancers.length);
+  const assignedDancers = new Set();
+  const assignedSlots = new Set();
+
+  adjacentPairs.forEach((pair) => {
+    if (
+      !pair ||
+      !Array.isArray(pair.dancers) ||
+      pair.dancers.length !== 2 ||
+      pair.dancers[0] === pair.dancers[1] ||
+      !dancerIndexes.has(pair.dancers[0]) ||
+      !dancerIndexes.has(pair.dancers[1]) ||
+      pair.dancers.some((dancerId) => assignedDancers.has(dancerId))
+    ) {
+      throw new Error("Grid adjacency constraints must reference distinct selected dancers.");
+    }
+    if (pair.row !== undefined && pair.row !== "front" && pair.row !== "back") {
+      throw new Error("Grid adjacency row must be front or back.");
+    }
+
+    const [first, second] = pair.dancers;
+    const firstIndex = dancerIndexes.get(first);
+    const secondIndex = dancerIndexes.get(second);
+    const rowIndexes = pair.row === "front"
+      ? [rows - 1]
+      : pair.row === "back"
+        ? [0]
+        : Array.from({ length: rows }, (_, index) => index);
+    let bestPlacement = null;
+    rowIndexes.forEach((row) => {
+      for (let column = 0; column < columns - 1; column += 1) {
+        const leftSlot = row * columns + column;
+        const rightSlot = leftSlot + 1;
+        if (assignedSlots.has(leftSlot) || assignedSlots.has(rightSlot)) continue;
+        const directCost =
+          Math.hypot(
+            positions[first].x - slots[leftSlot].x,
+            positions[first].y - slots[leftSlot].y,
+          ) +
+          Math.hypot(
+            positions[second].x - slots[rightSlot].x,
+            positions[second].y - slots[rightSlot].y,
+          );
+        const reverseCost =
+          Math.hypot(
+            positions[first].x - slots[rightSlot].x,
+            positions[first].y - slots[rightSlot].y,
+          ) +
+          Math.hypot(
+            positions[second].x - slots[leftSlot].x,
+            positions[second].y - slots[leftSlot].y,
+          );
+        const candidate = {
+          leftSlot,
+          rightSlot,
+          reverse: reverseCost < directCost,
+          cost: Math.min(directCost, reverseCost),
+        };
+        if (!bestPlacement || candidate.cost < bestPlacement.cost) {
+          bestPlacement = candidate;
+        }
+      }
+    });
+    if (!bestPlacement) {
+      throw new Error("The requested dancers cannot fit in adjacent grid slots.");
+    }
+    assignment[firstIndex] = bestPlacement.reverse
+      ? bestPlacement.rightSlot
+      : bestPlacement.leftSlot;
+    assignment[secondIndex] = bestPlacement.reverse
+      ? bestPlacement.leftSlot
+      : bestPlacement.rightSlot;
+    assignedDancers.add(first);
+    assignedDancers.add(second);
+    assignedSlots.add(bestPlacement.leftSlot);
+    assignedSlots.add(bestPlacement.rightSlot);
+  });
+
+  const remainingDancers = dancers.filter(
+    (dancerId) => !assignedDancers.has(dancerId),
+  );
+  const remainingSlotIndexes = slots
+    .map((_slot, index) => index)
+    .filter((index) => !assignedSlots.has(index));
+  const remainingAssignment = minimumTravelAssignment(
+    positions,
+    remainingDancers,
+    remainingSlotIndexes.map((index) => slots[index]),
+  );
+  remainingAssignment.forEach((slotIndex, index) => {
+    assignment[dancerIndexes.get(remainingDancers[index])] =
+      remainingSlotIndexes[slotIndex];
+  });
+  return assignment;
+}
+
 function alignLayoutSlots(slots, anchor, context) {
   const bounds = getArrayBounds(slots);
   const area = context.allowedArea;
@@ -1538,7 +1646,14 @@ function layoutGrid(positions, dancers, parameters, stage, settings, minSpacingF
       checkUniformity: true,
     });
   }
-  const assignment = minimumTravelAssignment(positions, dancers, slots);
+  const assignment = minimumTravelGridAssignment(
+    positions,
+    dancers,
+    slots,
+    rows,
+    columns,
+    parameters.adjacentPairs,
+  );
   const assignedSlots = new Set(assignment);
   if (
     assignment.length !== dancers.length ||
@@ -1773,9 +1888,10 @@ function layout(positions, dancers, parameters, stage, settings = {}) {
   }
 
   let scaledPattern = scaleLayoutPattern(pattern, spacingFt);
+  const anchor = parameters.anchor ?? (kind === "circle" ? "center" : "current");
   const aligned = alignLayoutSlots(
     scaledPattern.slots,
-    parameters.anchor ?? "current",
+    anchor,
     context,
   );
   scaledPattern = {
@@ -2174,48 +2290,142 @@ function createVPositions(
     x: axis.x * along - leftNormal.x * outward,
     y: axis.y * along - leftNormal.y * outward,
   });
-  const offsets = {};
-  const isOdd = Boolean(tipId);
-  if (isOdd) offsets[tipId] = { x: 0, y: 0 };
   const fittedSpacing = Math.max(spacingFt, minSpacingFt);
-  [leftIds, rightIds].forEach((armIds, armIndex) => {
-    const direction = armIndex === 0 ? leftDirection : rightDirection;
-    armIds.forEach((dancerId, index) => {
-      const distanceFt = fittedSpacing * (isOdd ? index + 1 : index + 0.5);
-      offsets[dancerId] = {
-        x: direction.x * distanceFt,
-        y: direction.y * distanceFt,
-      };
+  let stepX = Math.max(
+    1,
+    Math.round(
+      fittedSpacing * (Math.abs(leftDirection.x) + Math.abs(rightDirection.x)) / 2,
+    ),
+  );
+  let stepY = Math.max(
+    1,
+    Math.round(
+      fittedSpacing * (Math.abs(leftDirection.y) + Math.abs(rightDirection.y)) / 2,
+    ),
+  );
+  while (Math.hypot(stepX, stepY) < minSpacingFt) stepY += 1;
+  const horizontalSign = (direction) => direction.x < 0 ? -1 : 1;
+  const verticalSign = (direction) => direction.y < 0 ? -1 : 1;
+  const leftStep = {
+    x: horizontalSign(leftDirection) * stepX,
+    y: verticalSign(leftDirection) * stepY,
+  };
+  const rightStep = {
+    x: horizontalSign(rightDirection) * stepX,
+    y: verticalSign(rightDirection) * stepY,
+  };
+  const offsetsForStep = () => {
+    const offsets = { [tipId]: { x: 0, y: 0 } };
+    [leftIds, rightIds].forEach((armIds, armIndex) => {
+      const step = armIndex === 0 ? leftStep : rightStep;
+      armIds.forEach((dancerId, index) => {
+        offsets[dancerId] = {
+          x: step.x * (index + 1),
+          y: step.y * (index + 1),
+        };
+      });
     });
-  });
-  const meanOffset = meanPoint(offsets, dancerIds);
-  const generated = Object.fromEntries(
+    return offsets;
+  };
+  let offsets = offsetsForStep();
+  let meanOffset = meanPoint(offsets, dancerIds);
+  let tipPosition = {
+    x: Math.round(center.x - meanOffset.x),
+    y: Math.round(center.y - meanOffset.y),
+  };
+  const createGenerated = () => Object.fromEntries(
     dancerIds.map((dancerId) => [
       dancerId,
       {
-        x: center.x + offsets[dancerId].x - meanOffset.x,
-        y: center.y + offsets[dancerId].y - meanOffset.y,
+        x: tipPosition.x + offsets[dancerId].x,
+        y: tipPosition.y + offsets[dancerId].y,
       },
     ]),
   );
-  return fitPointSetToMargin(generated, stage, marginFt, minSpacingFt);
+  let generated = createGenerated();
+  const availableWidth = stage.widthFt - 2 * marginFt;
+  const availableDepth = stage.depthFt - 2 * marginFt;
+  const generatedBounds = getBounds(generated, dancerIds);
+  const fitScale = Math.min(
+    1,
+    availableWidth / (generatedBounds.maxX - generatedBounds.minX),
+    availableDepth / (generatedBounds.maxY - generatedBounds.minY),
+  );
+  if (fitScale < 1) {
+    const fittedX = Math.max(1, Math.floor(stepX * fitScale));
+    const fittedY = Math.max(1, Math.floor(stepY * fitScale));
+    if (Math.hypot(fittedX, fittedY) < minSpacingFt) {
+      throw new Error("The V cannot fit inside the stage while preserving minimum spacing.");
+    }
+    stepX = fittedX;
+    stepY = fittedY;
+    leftStep.x = horizontalSign(leftDirection) * stepX;
+    leftStep.y = verticalSign(leftDirection) * stepY;
+    rightStep.x = horizontalSign(rightDirection) * stepX;
+    rightStep.y = verticalSign(rightDirection) * stepY;
+    offsets = offsetsForStep();
+    meanOffset = meanPoint(offsets, dancerIds);
+    tipPosition = {
+      x: Math.round(center.x - meanOffset.x),
+      y: Math.round(center.y - meanOffset.y),
+    };
+    generated = createGenerated();
+  }
+  const bounds = getBounds(generated, dancerIds);
+  const minShiftX = Math.ceil(marginFt - bounds.minX);
+  const maxShiftX = Math.floor(stage.widthFt - marginFt - bounds.maxX);
+  const minShiftY = Math.ceil(marginFt - bounds.minY);
+  const maxShiftY = Math.floor(stage.depthFt - marginFt - bounds.maxY);
+  const unselectedIds = Object.keys(positions).filter(
+    (dancerId) => !dancerIds.includes(dancerId),
+  );
+  let bestShift = null;
+  for (let shiftX = minShiftX; shiftX <= maxShiftX; shiftX += 1) {
+    for (let shiftY = minShiftY; shiftY <= maxShiftY; shiftY += 1) {
+      const collides = dancerIds.some((dancerId) =>
+        unselectedIds.some((otherId) =>
+          Math.hypot(
+            generated[dancerId].x + shiftX - positions[otherId].x,
+            generated[dancerId].y + shiftY - positions[otherId].y,
+          ) < minSpacingFt - 1e-8,
+        ),
+      );
+      if (collides) continue;
+      const score = shiftX * shiftX + shiftY * shiftY;
+      if (!bestShift || score < bestShift.score) {
+        bestShift = { x: shiftX, y: shiftY, score };
+      }
+    }
+  }
+  if (!bestShift) {
+    throw new Error("The V cannot fit without crowding dancers outside the selection.");
+  }
+  dancerIds.forEach((dancerId) => {
+    generated[dancerId].x += bestShift.x;
+    generated[dancerId].y += bestShift.y;
+  });
+  return generated;
 }
 
 function splitVArms(positions, dancerIds, tipId) {
-  const arms = dancerIds
-    .filter((dancerId) => dancerId !== tipId)
-    .sort((firstId, secondId) =>
+  const tipX = positions[tipId].x;
+  const arms = dancerIds.filter((dancerId) => dancerId !== tipId);
+  let leftIds = arms.filter((dancerId) => positions[dancerId].x < tipX);
+  let rightIds = arms.filter((dancerId) => positions[dancerId].x > tipX);
+  const onCenterline = arms.filter((dancerId) => positions[dancerId].x === tipX);
+  onCenterline.forEach((dancerId) => {
+    (leftIds.length <= rightIds.length ? leftIds : rightIds).push(dancerId);
+  });
+  if (!leftIds.length || !rightIds.length) {
+    const ordered = [...arms].sort((firstId, secondId) =>
       positions[firstId].x - positions[secondId].x ||
       positions[firstId].y - positions[secondId].y,
     );
-  const armCount = arms.length / 2;
-  if (!Number.isInteger(armCount)) {
-    throw new Error("V arms must contain equal dancer counts.");
+    const leftCount = Math.floor(ordered.length / 2);
+    leftIds = ordered.slice(0, leftCount);
+    rightIds = ordered.slice(leftCount);
   }
-  return {
-    leftIds: arms.slice(0, armCount),
-    rightIds: arms.slice(armCount),
-  };
+  return { leftIds, rightIds };
 }
 
 function principalDirection(positions, dancerIds) {
@@ -2254,14 +2464,39 @@ function intersectLines(first, second) {
 function makeV(positions, dancerIds, operation, stage, settings) {
   if (dancerIds.length < 2) throw new Error("A V requires at least two dancers.");
   const tip = operation.tip ?? "downstage";
-  const tipId = dancerIds.length % 2
-    ? [...dancerIds].sort((firstId, secondId) =>
-        tip === "downstage"
-          ? positions[secondId].y - positions[firstId].y
-          : positions[firstId].y - positions[secondId].y,
-      )[0]
-    : null;
-  const { leftIds, rightIds } = splitVArms(positions, dancerIds, tipId);
+  const centerX = meanPoint(positions, dancerIds).x;
+  const tipId = operation.tipDancer ?? [...dancerIds].sort((firstId, secondId) => {
+    const yDifference = positions[secondId].y - positions[firstId].y;
+    const directedYDifference = tip === "downstage" ? yDifference : -yDifference;
+    return directedYDifference ||
+      Math.abs(positions[firstId].x - centerX) -
+        Math.abs(positions[secondId].x - centerX);
+  })[0];
+  if (!dancerIds.includes(tipId)) {
+    throw new Error("The named V tip dancer must be included in the selected dancers.");
+  }
+  let { leftIds, rightIds } = splitVArms(positions, dancerIds, tipId);
+  const perSide = operation.perSide;
+  if (perSide !== undefined) {
+    if (!Number.isInteger(perSide) || perSide < 1) {
+      throw new Error("perSide must be a positive integer.");
+    }
+    const nearestFirst = (firstId, secondId) =>
+      Math.hypot(
+        positions[firstId].x - positions[tipId].x,
+        positions[firstId].y - positions[tipId].y,
+      ) -
+      Math.hypot(
+        positions[secondId].x - positions[tipId].x,
+        positions[secondId].y - positions[tipId].y,
+      );
+    leftIds = [...leftIds].sort(nearestFirst).slice(0, perSide);
+    rightIds = [...rightIds].sort(nearestFirst).slice(0, perSide);
+    if (leftIds.length !== perSide || rightIds.length !== perSide) {
+      throw new Error("perSide requires enough dancers on both sides of the tip.");
+    }
+  }
+  const activeDancerIds = [tipId, ...leftIds, ...rightIds];
   const centerline = { x: 0, y: tip === "downstage" ? -1 : 1 };
   const openingAngleDeg = operation.openingAngleDeg ?? 90;
   if (!Number.isFinite(openingAngleDeg) || openingAngleDeg <= 0 || openingAngleDeg >= 180) {
@@ -2269,7 +2504,7 @@ function makeV(positions, dancerIds, operation, stage, settings) {
   }
   return createVPositions(
     positions,
-    dancerIds,
+    activeDancerIds,
     tipId,
     leftIds,
     rightIds,
@@ -2287,28 +2522,14 @@ function inferVShape(positions, dancerIds, stage, settings) {
     throw new Error("Tidy a V requires at least three dancers.");
   }
   const center = meanPoint(positions, dancerIds);
-  const isOdd = dancerIds.length % 2 === 1;
-  let tipId = null;
-  let tipPosition;
-  let arms;
-  if (isOdd) {
-    tipId = [...dancerIds].sort((firstId, secondId) =>
-      Math.abs(positions[secondId].y - center.y) -
-      Math.abs(positions[firstId].y - center.y),
-    )[0];
-    tipPosition = positions[tipId];
-    arms = splitVArms(positions, dancerIds, tipId);
-  } else {
-    const ordered = [...dancerIds].sort(
-      (firstId, secondId) =>
-        positions[firstId].x - positions[secondId].x ||
-        positions[firstId].y - positions[secondId].y,
-    );
-    const half = ordered.length / 2;
-    arms = { leftIds: ordered.slice(0, half), rightIds: ordered.slice(half) };
-    const leftLine = principalDirection(positions, arms.leftIds);
-    const rightLine = principalDirection(positions, arms.rightIds);
-    tipPosition = intersectLines(leftLine, rightLine);
+  const tipId = [...dancerIds].sort((firstId, secondId) =>
+    Math.abs(positions[secondId].y - center.y) -
+    Math.abs(positions[firstId].y - center.y),
+  )[0];
+  const tipPosition = positions[tipId];
+  const arms = splitVArms(positions, dancerIds, tipId);
+  if (!arms.leftIds.length || !arms.rightIds.length) {
+    throw new Error("The current V must have dancers on both arms.");
   }
   const tipIsDownstage = tipPosition.y >= center.y;
   const directionFor = (armIds) => {
@@ -2540,30 +2761,35 @@ function makeConcentricRings(positions, dancerIds, ringCount, stage, settings) {
   }
   const counts = allocateRingCounts(dancerIds.length, ringCount);
   const center = meanPoint(positions, dancerIds);
-  const spacingFt = Math.max(
+  const desiredSpacingFt = Math.max(
     settings.minSpacingFt ?? 0,
     typicalDancerSpacing(positions, dancerIds, settings),
   );
-  const radii = [];
+  const unitRadii = [];
   counts.forEach((count, index) => {
-    const radiusForSpacing =
-      spacingFt / (2 * Math.sin(Math.PI / count));
-    radii.push(
+    const radiusForUnitSpacing = 1 / (2 * Math.sin(Math.PI / count));
+    unitRadii.push(
       index === 0
-        ? radiusForSpacing
-        : Math.max(radiusForSpacing, radii[index - 1] + 1.5 * spacingFt),
+        ? radiusForUnitSpacing
+        : Math.max(radiusForUnitSpacing, unitRadii[index - 1] + 1.5),
     );
   });
   const marginFt = settings.marginFt ?? 2;
+  const minSpacingFt = settings.minSpacingFt ?? 0;
   const maxRadius = Math.min(
     center.x - marginFt,
     stage.widthFt - marginFt - center.x,
     center.y - marginFt,
     stage.depthFt - marginFt - center.y,
   );
-  if (radii[radii.length - 1] > maxRadius + 1e-8) {
-    throw new Error("Concentric rings do not fit inside the stage margin.");
+  const spacingFt = Math.min(
+    desiredSpacingFt,
+    maxRadius / unitRadii[unitRadii.length - 1],
+  );
+  if (!Number.isFinite(spacingFt) || spacingFt < minSpacingFt - 1e-8) {
+    throw new Error("Concentric rings cannot fit with the minimum dancer spacing.");
   }
+  const radii = unitRadii.map((radius) => radius * spacingFt);
   const radialOrder = [...dancerIds].sort((firstId, secondId) =>
     Math.hypot(
       positions[firstId].x - center.x,
@@ -2590,7 +2816,7 @@ function makeConcentricRings(positions, dancerIds, ringCount, stage, settings) {
         positions[secondId].x - center.x,
       ),
     );
-    const phase = ringIndex === 0 ? Math.PI / counts[counts.length - 1] : 0;
+    const phase = ringIndex === 0 ? Math.PI / ringIds.length : 0;
     let bestRotation = 0;
     let bestDistance = Infinity;
     for (let rotation = 0; rotation < ringIds.length; rotation += 1) {
@@ -2886,6 +3112,7 @@ function applyStructuredOperations(
     }
     if (![
       "swap",
+      "move",
       "layout",
       "move_group_to",
       "distribute_rows",
@@ -2960,8 +3187,20 @@ function applyStructuredOperations(
       ];
       applied = { positions, adjustments: [], reports: [] };
     } else if (operation.op === "v") {
+      const tipDancer = operation.tipDancer === undefined
+        ? undefined
+        : working.dancers.find((dancer) => dancer.name === operation.tipDancer)?.id;
       applied = {
-        positions: { ...before, ...makeV(before, targetIds, operation, stage, settings) },
+        positions: {
+          ...before,
+          ...makeV(
+            before,
+            targetIds,
+            { ...operation, tipDancer },
+            stage,
+            settings,
+          ),
+        },
         adjustments: [],
         reports: [],
       };
@@ -3015,10 +3254,55 @@ function applyStructuredOperations(
       });
       applied = { positions: before, adjustments: [], reports: [] };
       reports.push(`Recolor ${targetIds.length} dancers to ${operation.color}.`);
-    } else {
+    } else if (operation.op === "move") {
+      if (!Number.isFinite(operation.distanceFt) || operation.distanceFt <= 0) {
+        throw new Error("move distanceFt must be a finite positive number.");
+      }
+      let dxFt = 0;
+      let dyFt = 0;
+      switch (operation.direction) {
+        case "forward":
+          dyFt = operation.distanceFt;
+          break;
+        case "back":
+          dyFt = -operation.distanceFt;
+          break;
+        case "stage_left":
+          dxFt = operation.distanceFt;
+          break;
+        case "stage_right":
+          dxFt = -operation.distanceFt;
+          break;
+        default:
+          throw new Error(
+            "move direction must be forward, back, stage_left, or stage_right.",
+          );
+      }
       applied = FormationGeometry.applyOperations(
         before,
-        [{ ...operation, dancers: targetIds }],
+        [{ op: "move", dancers: targetIds, dxFt, dyFt }],
+        nameToId(),
+        stage,
+        settings,
+      );
+    } else {
+      const resolvedOperation = { ...operation, dancers: targetIds };
+      if (operation.op === "layout" && Array.isArray(operation.adjacentPairs)) {
+        resolvedOperation.adjacentPairs = operation.adjacentPairs.map((pair) => ({
+          ...pair,
+          dancers: pair.dancers.map((name) => {
+            const dancer = working.dancers.find((entry) => entry.name === name);
+            if (!dancer) throw new Error(`Unknown dancer name: ${name}.`);
+            if (!targetIds.includes(dancer.id)) {
+              throw new Error(`${name} is not included in the layout selection.`);
+            }
+            return dancer.id;
+          }),
+        }));
+      }
+      applied = FormationGeometry.applyOperations(
+        before,
+        [resolvedOperation],
         nameToId(),
         stage,
         settings,

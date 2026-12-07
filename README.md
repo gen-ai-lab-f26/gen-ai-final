@@ -77,3 +77,23 @@ python3 -m unittest -v
 ```
 
 Read the [AI edit logic documentation](./docs/ai-logic.md).
+
+## Render tester deployment
+
+The project includes a Render Blueprint in `render.yaml`. It uses the Python
+standard library, so no dependency installation is needed. The service starts
+with `python3 server.py`; locally it continues to bind to `127.0.0.1:8000`,
+while Render sets `HOST=0.0.0.0` and provides `PORT`.
+
+When creating the Render service, set `OPENROUTER_API_KEY` and
+`BLOCKR_ACCESS_CODE` (a randomly generated value of at least 16 characters) as
+secrets in the Render dashboard. Do not put their
+values in `render.yaml`, `.env.example`, or Git. The tester passcode is HTTP
+Basic Auth and protects the app and edit API; give it only to invited testers.
+`OPENROUTER_MODEL` defaults to `openai/gpt-4o-mini`.
+
+Formations are saved in each tester's browser storage, not in Render. Testers
+on separate computers or browser profiles have separate workspaces; data is
+not shared between them. The Free web service sleeps after 15 idle minutes,
+so its first request after idle may take about a minute. Use a paid instance
+if a warm, consistently available service is important.

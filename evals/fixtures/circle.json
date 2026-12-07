@@ -1,0 +1,10 @@
+{
+  "name": "circle",
+  "stage": { "widthFt": 50, "depthFt": 40 },
+  "settings": { "minSpacingFt": 2.5, "maxSpeedFtPerSec": 6, "geometryChecksEnabled": true, "showAllFormations": false, "unit": "ft", "boxFt": 5 },
+  "dancers": ["Dakota", "Alex", "Casey", "Eli", "Maya", "Avery", "Morgan", "Harper", "Jo", "Finley", "Quinn", "Sam", "Jordan", "Riley", "Kai", "Lee"],
+  "formation": {
+    "name": "Formation 1",
+    "positions": [[0.75,0.5],[0.731,0.628],[0.677,0.736],[0.596,0.808],[0.5,0.833],[0.404,0.808],[0.323,0.736],[0.269,0.628],[0.25,0.5],[0.269,0.372],[0.323,0.264],[0.404,0.192],[0.5,0.167],[0.596,0.192],[0.677,0.264],[0.731,0.372]]
+  }
+}

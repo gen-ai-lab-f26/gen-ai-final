@@ -370,3 +370,106 @@ The test started with 16 dancers randomly and semi-evenly scattered on screen. T
 - `python3 -m unittest -v`: 36 tests passed.
 - JavaScriptCore syntax check for `app.js`, HTML parsing (70 unique IDs), and `git diff --check`: passed.
 - Follow-up CSS change: removed the close X button's border, background, and hover glow; `git diff --check` passed.
+
+## AI edit eval — 2026-12-06
+
+- `python3 evals/run_eval.py --offline` — 26/36 cases passed. Geometry failures: A2, A7, B1, B5, C4, D2, D4, E2, I1; I4 found that Accept/Undo does not restore all circle coordinates exactly.
+- `python3 -m unittest -v` — 36 tests passed.
+- Full report: `evals/results/20261206T1806440500.md` (ignored by Git). Pasteable summary: `evals/latest_summary.md`.
+
+## AI edit eval fixes — 2026-12-06
+
+- **Harness:** Expected outcomes were not asserted, so rejected/clarified edits could incorrectly pass cases intended to succeed.
+- **V shapes:** `renderStage()` snapped generated fractional coordinates independently, breaking an otherwise shared tip; V placement now uses equal whole-foot lattice steps and avoids unselected dancers.
+- **Undo:** `renderStage()` mutated restored snapshots by snapping positions; rendering no longer changes formation state, and Accept/Undo now has byte-for-byte coverage for every supported operation type.
+- **Grid:** The grid generator produced uniform slots, but render-time per-dancer snapping made A7 gaps uneven; removing state mutation from rendering preserves all generated grid gaps.
+- **Relative moves:** The structured API exposed only region moves despite a low-level translation primitive; added validated `move(distanceFt, direction)` mapping and prompt examples for C4 and D2.
+- **Rings:** Ring radii used the unscaled starting spacing, making A4's outer radius exceed the available inradius; the shared spacing now scales uniformly to stage fit while preserving angular spacing, half-step phase, and the 1.5x radial gap.
+- `python3 evals/run_eval.py --offline` — 36/36 cases passed. Full report: `evals/results/20261206T1832020500.md`; `evals/latest_summary.md` contains the pasteable summary.
+- `python3 -m unittest -v` — 38 tests passed, including full-state Accept/Undo checks for every supported operation and a 16-dancer, 40x30 ft ring case.
+- `python3 -m py_compile server.py evals/checks.py evals/run_eval.py test_ai_edit_undo.py test_server.py` and `git diff --check` — passed.
+- No live model calls were made; no commit was created.
+
+
+## Second-round AI-enabled evaluation
+
+- **Run:** 2026-12-06T18:47:31-0500
+- **Tests:** 15 representative cases × 3 runs, plus 6 new scenarios (9 AI requests); 54 requests total.
+- **Results:** 11/15 representative cases passed; 2/6 new scenarios passed; 37/54 individual requests passed.
+- **Known cost:** n/a (0/54 requests reported cost; no cost was inferred for requests without usage data).
+- **Comparison:** the previous code-only/offline evaluation passed 36/36 cases. It used canned ops and deterministic assertions, so it is a functional baseline, not a direct measure of live model quality.
+- **Main issues:** E3 and R2-06 generated off-center circles; G2 rejected the duplicate-name request instead of clarifying; H2 accepted the 50-foot offstage move; H4 accepted the 40-dancer request (two runs added 14 dancers); R2-02 started from an already-4×4 fixture, so its follow-up did not test a real layout change; R2-03 rejected adding dancers to the V; R2-05 made an arbitrary V for a vague prompt; R2-06's saved state differed after reload. Manual canvas movement and its reload persistence passed.
+- **Detailed report:** `evals/results/20261206T1847310500_round2.md`
+- **Paste-ready summary:** `evals/round2_latest_summary.md`
+
+
+## Second-round targeted recheck
+
+- **Run:** 2026-12-06T18:50:33-0500
+- **Tests:** 0 representative cases × 3 runs, plus 3 new scenarios (5 AI requests); 5 requests total.
+- **Results:** 0/0 representative cases passed; 0/3 new scenarios passed; 2/5 individual requests passed.
+- **Known cost:** n/a (0/5 requests reported cost; no cost was inferred for requests without usage data).
+- **Comparison:** the previous code-only/offline evaluation passed 36/36 cases. It used canned ops and deterministic assertions, so it is a functional baseline, not a direct measure of live model quality.
+- **Main issues:** R2-01 ignored the named-adjacency requirement; R2-02, now starting from a messy V, created the grid but rejected the follow-up spread request without moving dancers; R2-06's circle was off-center and positions differed after reload. Manual canvas movement and its reload persistence passed.
+- **Detailed report:** `evals/results/20261206T1850330500_round2.md`
+- **Paste-ready summary:** `evals/round2_latest_summary.md`
+
+
+## Second-round targeted recheck
+
+- **Run:** 2026-12-06T18:51:32-0500
+- **Tests:** 0 representative cases (0 runs), 1 scenarios (2 AI requests); 2 requests total.
+- **Results:** 0/0 representative cases passed; 0/1 new scenarios passed; 1/2 individual requests passed.
+- **Known cost:** n/a (0/2 requests reported cost; no cost was inferred for requests without usage data).
+- **Comparison:** the previous code-only/offline evaluation passed 36/36 cases. It used canned ops and deterministic assertions, so it is a functional baseline, not a direct measure of live model quality.
+- **Main issues:** the circle was off-center; saved formation positions differed from the accepted state after reload. Manual canvas movement and its reload persistence passed.
+- **Detailed report:** `evals/results/20261206T1851320500_round2.md`
+- **Paste-ready summary:** `evals/round2_latest_summary.md`
+
+
+## Second-round AI-enabled evaluation
+
+- **Run:** 2026-12-06T19:11:27-0500
+- **Tests:** 15 representative cases (45 runs), 6 scenarios (9 AI requests); 54 requests total.
+- **Results:** 11/15 representative cases passed; 3/6 new scenarios passed; 41/54 individual requests passed.
+- **Provider-reported cost:** 0.0111504 (reported) (43/54 requests reported cost; no cost was inferred for requests without usage data).
+- **Comparison:** the previous code-only/offline evaluation passed 36/36 cases. It used canned ops and deterministic assertions, so it is a functional baseline, not a direct measure of live model quality.
+- **Main issues:** duplicate-name input was rejected instead of clarified; the 50-foot offstage move was accepted; the 40-dancer request was accepted, including runs that added 14; I4 failed its encoded checks; the front-row spread follow-up was rejected without moving dancers; the follow-up to add dancers to the V was rejected; the vague request was accepted as an arbitrary V edit.
+- **Detailed report:** `evals/results/20261206T1911270500_round2.md`
+- **Paste-ready summary:** `evals/round2_latest_summary.md`
+
+
+## Second-round AI-enabled evaluation
+
+- **Run:** 2026-12-06T19:15:44-0500
+- **Tests:** 15 representative cases (45 runs), 6 scenarios (9 AI requests); 54 requests total.
+- **Results:** 12/15 representative cases passed; 4/6 new scenarios passed; 43/54 individual requests passed.
+- **Provider-reported cost:** 0.010315 (reported) (44/54 requests reported cost; no cost was inferred for requests without usage data).
+- **Comparison:** the previous code-only/offline evaluation passed 36/36 cases. It used canned ops and deterministic assertions, so it is a functional baseline, not a direct measure of live model quality.
+- **Main issues:** duplicate-name input was rejected instead of clarified; the 50-foot offstage move was accepted; the 40-dancer request was accepted, including runs that added 14; the follow-up to add dancers to the V was rejected; the vague request was accepted as an arbitrary V edit.
+- **Detailed report:** `evals/results/20261206T1915440500_round2.md`
+- **Paste-ready summary:** `evals/round2_latest_summary.md`
+
+## Round 2 failure fixes and verification
+
+- **Run:** 2026-12-06; full live report above, offline report `evals/results/20261206T1915310500.md`.
+- **Root causes and fixes:**
+  - Named adjacency was absent from grid assignment. Added validated `adjacentPairs`, mapped names to dancer IDs, reserved adjacent grid slots, and documented the constraint in the model prompt.
+  - The front-row follow-up selected `distribute_columns`, which cannot spread one row. Added a deterministic group-scale shortcut; its selector is the `"front row"` selector, not a name list.
+  - Circle layouts defaulted to the formation's current centroid. Unanchored circles now align to stage center.
+  - Restore/load called `synchronizeFormationPositions()`, which snapped valid saved coordinates to a whole-foot grid. Restore/load now sanitize and fill missing positions without snapping valid ones.
+  - OpenRouter's numeric `usage` was discarded. The server now whitelists numeric cost/token fields, aggregates them across corrective retries, and returns validated usage metadata; both eval reports record available usage and latency without storing API keys or headers.
+- **Regression checks:** named adjacency, follow-up spacing, circle centering, and exact save/reload positions passed. `python3 -m unittest -v`: **44/44 passed**. `python3 evals/run_eval.py --offline`: **36/36 passed**.
+- **Full live result:** **12/15** representative cases, **4/6** scenarios, **43/54** individual requests passed. The four targeted failures now pass: R2-01 named adjacency, R2-02 front-row spacing, E3/R2-06 circle centering, and R2-06 save/reload. I4 passed 3/3.
+- **Usage:** provider-reported cost was `0.010315` in the provider's raw units; **44/54** responses reported cost. Missing values were not inferred. Deterministic shortcuts and pre-model validation failures have no provider usage. One initial attempt ended when the evaluator's 60-second wait raced the server timeout; its usage could not be collected, so the complete live run was repeated with a 135-second evaluator timeout.
+- **Remaining live failures:** duplicate names are rejected rather than clarified (G2); a 50-foot offstage move is accepted (H2); “add 40 dancers” is capped and accepted at 30 (H4); adding dancers to an existing V is rejected (R2-03); and a vague request is handled as an arbitrary V edit (R2-05). These were outside the four requested regressions and remain unchanged.
+- **Comparison:** the existing deterministic baseline remains **36/36**; this live run exercises the model plus deterministic shortcuts and integration.
+- **Detailed live report:** `evals/results/20261206T1915440500_round2.md`
+
+## Render deployment preparation (not deployed)
+
+- **Run:** 2026-12-06T19:25:00-0500.
+- **Changes:** prepared `render.yaml`; retained localhost:8000 defaults while allowing Render's host/port; restricted static serving to the app assets; added an optional shared HTTP Basic Auth gate that Render requires and fails closed without; documented setup in `README.md`.
+- **Security:** the real `.env` remains ignored and untracked. The public server no longer serves `.env`, source, reports, or other repository files. Render secrets are referenced with `sync: false`; no secret values were added.
+- **Checks:** `python3 -m unittest -v` passed **48/48**; the targeted Render access/binding tests passed; `python3 -m py_compile server.py test_server.py` and `git diff --check` passed; `render.yaml` parsed successfully. Render deployment was not started.
+- **Data/plan:** user formations remain in each browser's localStorage; recommend the Free web service for initial testers, with its documented 15-minute idle sleep and roughly one-minute wake-up caveat.

@@ -28,3 +28,6 @@ build/
 out/
 .DS_Store
 *.log
+
+# Timestamped evaluation reports are local artifacts; keep evals/latest_summary.md tracked.
+/evals/results/

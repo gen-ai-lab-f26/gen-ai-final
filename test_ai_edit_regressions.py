@@ -70,6 +70,58 @@ class AIEditRegressionTests(unittest.TestCase):
                 ],
                 "explanation": "Move the whole group to stage left.",
             },
+            "geometry-revision": {
+                "steps": [
+                    {
+                        "ops": [{
+                            "op": "stagger_rows",
+                            "dancers": "all",
+                            "offsetFt": 20,
+                            "direction": "stage_right",
+                        }],
+                        "explanation": "Stagger alternating rows.",
+                        "source": "model",
+                    },
+                    {
+                        "ops": [{
+                            "op": "stagger_rows",
+                            "dancers": "all",
+                            "offsetFt": 2,
+                            "direction": "stage_right",
+                        }],
+                        "explanation": "Stagger alternating rows within the stage.",
+                        "source": "model",
+                    },
+                ],
+            },
+            "abstract-stagger": {
+                "ops": [{
+                    "op": "stagger_rows",
+                    "dancers": "all",
+                    "offsetFt": 2,
+                    "direction": "stage_right",
+                }],
+                "explanation": "Offset alternating lines horizontally.",
+                "source": "model",
+            },
+            "abstract-followup": {
+                "ops": [
+                    {
+                        "op": "scale",
+                        "dancers": "all",
+                        "factor": 0.9,
+                        "about": "centroid",
+                    },
+                    {
+                        "op": "rotate",
+                        "dancers": "all",
+                        "degrees": 4,
+                        "about": "centroid",
+                    },
+                ],
+                "explanation": "Make the formation more fluid with a small turn and scale.",
+                "source": "model",
+            },
         }
         run_eval.prepare_offline_route(cls.page, cls.replies)
         cls.page.goto(f"{cls.url}/index.html")
@@ -142,6 +194,76 @@ class AIEditRegressionTests(unittest.TestCase):
         )
         self.assertEqual(len(row_x), 4)
         self.assertAlmostEqual(abs(first["x"] - second["x"]), row_x[1] - row_x[0], places=8)
+
+    def test_geometry_failure_gets_one_model_revision_before_preview(self):
+        run_eval.install_state(self.page, copy.deepcopy(self.state))
+        before = run_eval.snapshot(self.page)
+        response, _body, _ops, outcome, message, _latency = run_eval.submit_case(
+            self.page,
+            {"id": "geometry-revision", "prompt": "make each line staggered horizontally"},
+            before,
+            already_installed=True,
+        )
+        self.assertEqual(outcome, "accepted", f"HTTP {response.status}: {message}")
+        self.page.wait_for_function(
+            "() => !document.querySelector('#ai-preview').hidden"
+        )
+        self.assertEqual(self.page.evaluate("window.__evalRequestCount"), 2)
+        self.assertEqual(run_eval.snapshot(self.page), before)
+        self.assertEqual(
+            self.page.locator("#ai-preview-explanation").inner_text(),
+            "Stagger alternating rows within the stage. "
+            "Offset alternating rows 2 ft toward stage right.",
+        )
+        self.page.locator("#ai-accept").click()
+        if self.page.locator("#ai-accept").inner_text().casefold() == "apply anyway":
+            self.page.locator("#ai-accept").click()
+        self.page.wait_for_function("() => document.querySelector('#ai-preview').hidden")
+        after = run_eval.snapshot(self.page)
+        self.assertNotEqual(after, before)
+
+    def test_abstract_follow_up_composes_transforms_and_undoes_independently(self):
+        original = copy.deepcopy(self.state)
+        run_eval.install_state(self.page, copy.deepcopy(original))
+        _response, _body, _ops, _outcome, _message, _latency = run_eval.submit_case(
+            self.page,
+            {"id": "abstract-stagger", "prompt": "make each line staggered horizontally"},
+            original,
+            already_installed=True,
+        )
+        self.page.wait_for_function(
+            "() => !document.querySelector('#ai-preview').hidden"
+        )
+        self.page.locator("#ai-accept").click()
+        if self.page.locator("#ai-accept").inner_text().casefold() == "apply anyway":
+            self.page.locator("#ai-accept").click()
+        self.page.wait_for_function("() => document.querySelector('#ai-preview').hidden")
+        first_edit = run_eval.snapshot(self.page)
+        self.assertNotEqual(first_edit, original)
+
+        self.page.wait_for_function(
+            "() => !document.querySelector('#ai-edit-instruction').disabled"
+        )
+        _response, _body, _ops, _outcome, _message, _latency = run_eval.submit_case(
+            self.page,
+            {"id": "abstract-followup", "prompt": "make the formation less rigid"},
+            first_edit,
+            already_installed=True,
+        )
+        self.page.wait_for_function(
+            "() => !document.querySelector('#ai-preview').hidden"
+        )
+        self.page.locator("#ai-accept").click()
+        if self.page.locator("#ai-accept").inner_text().casefold() == "apply anyway":
+            self.page.locator("#ai-accept").click()
+        self.page.wait_for_function("() => document.querySelector('#ai-preview').hidden")
+        second_edit = run_eval.snapshot(self.page)
+        self.assertNotEqual(second_edit, first_edit)
+        self.page.wait_for_function(
+            "() => !document.querySelector('#ai-undo').disabled"
+        )
+        self.page.locator("#ai-undo").click()
+        self.assertEqual(run_eval.snapshot(self.page), first_edit)
 
     def test_circle_layout_defaults_to_stage_center(self):
         after = self._accept("circle", "Make a circle.")

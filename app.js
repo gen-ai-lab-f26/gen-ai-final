@@ -1130,6 +1130,28 @@ async function reportAIAudit(audit) {
   }
 }
 
+async function requestAIEditProposal(payload) {
+  const response = await fetch("/api/edit", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(payload),
+  });
+  let responseData;
+  try {
+    responseData = await response.json();
+  } catch {
+    throw new Error("The backend returned an invalid response.");
+  }
+  if (!response.ok) {
+    throw new Error(
+      isRecord(responseData) && typeof responseData.error === "string"
+        ? responseData.error
+        : `AI request failed (HTTP ${response.status}).`,
+    );
+  }
+  return validateAIEditResponse(responseData);
+}
+
 async function handleAIEditSubmit(event) {
   event.preventDefault();
   const instruction = aiEditInstruction.value.trim();
@@ -1154,32 +1176,14 @@ async function handleAIEditSubmit(event) {
       stageBlockingState.stage,
       stageBlockingState.settings,
     );
-    const response = await fetch("/api/edit", {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({
-        state: stageBlockingState,
-        formationIndex: selectedFormationIndex,
-        instruction,
-        layoutContext,
-        selectedDancerIds: [...selectedDancerIds],
-      }),
-    });
-    let responseData;
-    try {
-      responseData = await response.json();
-    } catch {
-      throw new Error("The backend returned an invalid response.");
-    }
-    if (!response.ok) {
-      throw new Error(
-        isRecord(responseData) && typeof responseData.error === "string"
-          ? responseData.error
-          : `AI request failed (HTTP ${response.status}).`,
-      );
-    }
-
-    const proposal = validateAIEditResponse(responseData);
+    const requestPayload = {
+      state: stageBlockingState,
+      formationIndex: selectedFormationIndex,
+      instruction,
+      layoutContext,
+      selectedDancerIds: [...selectedDancerIds],
+    };
+    let proposal = await requestAIEditProposal(requestPayload);
     audit.source = proposal.source;
     audit.ops = proposal.ops;
     if (proposal.ops.length === 0) {
@@ -1190,19 +1194,40 @@ async function handleAIEditSubmit(event) {
       return;
     }
 
-    const operationResult = FormationGeometry.applyStructuredOperations(
-      stageBlockingState,
-      proposal.ops,
-      selectedFormationIndex,
-      [...selectedDancerIds],
-      {
-        ...stageBlockingState.settings,
-        defaultHoldSec: DEFAULT_FORMATION_HOLD_SEC,
-        defaultTransitionSec: DEFAULT_TRANSITION_SEC,
-        allowedColorIds: dancerColorIds,
-        allowSpacingViolations: true,
-      },
-    );
+    const applyProposal = (operations) =>
+      FormationGeometry.applyStructuredOperations(
+        stageBlockingState,
+        operations,
+        selectedFormationIndex,
+        [...selectedDancerIds],
+        {
+          ...stageBlockingState.settings,
+          defaultHoldSec: DEFAULT_FORMATION_HOLD_SEC,
+          defaultTransitionSec: DEFAULT_TRANSITION_SEC,
+          allowedColorIds: dancerColorIds,
+          allowSpacingViolations: true,
+        },
+      );
+    let operationResult;
+    try {
+      operationResult = applyProposal(proposal.ops);
+    } catch (error) {
+      if (error?.name !== "EditAssertionError") throw error;
+      audit.assertionFailure = error.message;
+      proposal = await requestAIEditProposal({
+        ...requestPayload,
+        revisionFeedback: {
+          plan: proposal.ops,
+          failure: error.message.slice(0, 500),
+        },
+      });
+      if (proposal.ops.length === 0) {
+        throw new Error(proposal.explanation || "The AI could not revise the formation plan.");
+      }
+      audit.source = proposal.source;
+      audit.ops = proposal.ops;
+      operationResult = applyProposal(proposal.ops);
+    }
     audit.selectorResolutions = operationResult.selectorResolutions;
     const proposedState = operationResult.state;
     const proposedFormationIndex = operationResult.formationIndex;

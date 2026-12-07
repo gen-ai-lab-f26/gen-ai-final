@@ -497,6 +497,25 @@ function rowGroups(positions, dancers, toleranceFt) {
     .sort((first, second) => first.centerY - second.centerY);
 }
 
+function staggerRows(positions, dancers, offsetFt, direction, toleranceFt = 2) {
+  const result = copyFeetPositions(positions);
+  getOperationDancers(result, dancers);
+  assertFiniteNumber(offsetFt, "offsetFt");
+  if (offsetFt <= 0) throw new Error("offsetFt must be positive.");
+  if (direction !== "stage_left" && direction !== "stage_right") {
+    throw new Error("direction must be stage_left or stage_right.");
+  }
+  const directionSign = direction === "stage_left" ? 1 : -1;
+  rowGroups(result, dancers, toleranceFt).forEach((row, rowIndex) => {
+    if (rowIndex % 2 === 1) {
+      row.dancers.forEach((dancerId) => {
+        result[dancerId].x += directionSign * offsetFt;
+      });
+    }
+  });
+  return result;
+}
+
 function columnGroups(positions, dancers, toleranceFt) {
   return clusterByCoordinate(positions, dancers, "x", toleranceFt)
     .map((cluster) => {
@@ -1982,12 +2001,16 @@ function mirror(positions, axis, stage) {
   return result;
 }
 
-function rotate(positions, degrees, stage) {
+function rotate(
+  positions,
+  degrees,
+  stage,
+  center = { x: stage.widthFt / 2, y: stage.depthFt / 2 },
+) {
   const result = copyFeetPositions(positions);
   validateStage(stage);
   assertFiniteNumber(degrees, "degrees");
   const radians = (degrees * Math.PI) / 180;
-  const center = { x: stage.widthFt / 2, y: stage.depthFt / 2 };
   Object.values(result).forEach((position) => {
     const dx = position.x - center.x;
     const dy = position.y - center.y;
@@ -3264,6 +3287,8 @@ function applyStructuredOperations(
       "move_group_to",
       "distribute_rows",
       "distribute_columns",
+      "stagger_rows",
+      "rotate",
       "v",
       "double_v",
       "tidy",
@@ -3366,6 +3391,35 @@ function applyStructuredOperations(
         positions: {
           ...before,
           ...tidyShape(before, targetIds, operation.shape, stage, settings),
+        },
+        adjustments: [],
+        reports: [],
+      };
+    } else if (operation.op === "stagger_rows") {
+      applied = {
+        positions: staggerRows(
+          before,
+          targetIds,
+          operation.offsetFt,
+          operation.direction,
+          operation.toleranceFt ?? settings.layoutToleranceFt ?? 2,
+        ),
+        adjustments: [],
+        reports: [
+          `Offset alternating rows ${operation.offsetFt} ft toward ${operation.direction.replace("_", " ")}.`,
+        ],
+      };
+    } else if (operation.op === "rotate") {
+      const pivot = operation.about === "stage center"
+        ? { x: stage.widthFt / 2, y: stage.depthFt / 2 }
+        : meanPoint(before, targetIds);
+      const selectedPositions = Object.fromEntries(
+        targetIds.map((dancerId) => [dancerId, before[dancerId]]),
+      );
+      applied = {
+        positions: {
+          ...before,
+          ...rotate(selectedPositions, operation.degrees, stage, pivot),
         },
         adjustments: [],
         reports: [],

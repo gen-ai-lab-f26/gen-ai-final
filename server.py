@@ -196,6 +196,23 @@ def validate_edit_request(payload):
     return state, formation_index, instruction.strip(), layout_context
 
 
+def validate_revision_feedback(feedback, state, formation_index, instruction, selected_names):
+    if not isinstance(feedback, dict) or set(feedback) != {"plan", "failure"}:
+        raise EditRequestError("revisionFeedback must contain a plan and failure.")
+    if not isinstance(feedback["failure"], str) or not feedback["failure"].strip():
+        raise EditRequestError("revisionFeedback.failure must be non-empty text.")
+    if len(feedback["failure"]) > 500:
+        raise EditRequestError("revisionFeedback.failure must be 500 characters or fewer.")
+    validated_plan = validate_model_edit(
+        {"ops": feedback["plan"], "explanation": ""},
+        state,
+        formation_index,
+        instruction,
+        selected_names,
+    )
+    return {"plan": validated_plan["ops"], "failure": feedback["failure"].strip()}
+
+
 def _validate_layout_context(context, stage):
     if not isinstance(context, dict):
         raise EditRequestError("layoutContext must be an object.")
@@ -375,6 +392,11 @@ def validate_model_edit(
             ),
             "distribute_rows": ({"op", "dancers"}, {"toleranceFt"}),
             "distribute_columns": ({"op", "dancers"}, {"toleranceFt"}),
+            "stagger_rows": (
+                {"op", "dancers", "offsetFt", "direction"},
+                {"toleranceFt"},
+            ),
+            "rotate": ({"op", "dancers", "degrees"}, {"about"}),
             "v": (
                 {"op", "dancers"},
                 {"openingAngleDeg", "tip", "perSide", "tipDancer"},
@@ -558,6 +580,41 @@ def validate_model_edit(
                     f"Operation {index} toleranceFt",
                     minimum=0,
                     maximum=20,
+                )
+        elif operation_name == "stagger_rows":
+            _validate_operation_number(
+                operation["offsetFt"],
+                f"Operation {index} offsetFt",
+                minimum=0,
+                maximum=20,
+            )
+            if operation["offsetFt"] == 0:
+                raise ModelResponseError(f"Operation {index} offsetFt must be positive.")
+            if not isinstance(operation["direction"], str) or operation["direction"] not in {
+                "stage_left",
+                "stage_right",
+            }:
+                raise ModelResponseError(
+                    f"Operation {index} direction must be stage_left or stage_right."
+                )
+            if "toleranceFt" in operation:
+                _validate_operation_number(
+                    operation["toleranceFt"],
+                    f"Operation {index} toleranceFt",
+                    minimum=0,
+                    maximum=20,
+                )
+        elif operation_name == "rotate":
+            _validate_operation_number(
+                operation["degrees"], f"Operation {index} degrees", minimum=-180, maximum=180
+            )
+            if operation["degrees"] == 0:
+                raise ModelResponseError(f"Operation {index} degrees must be nonzero.")
+            if not isinstance(operation.get("about", "centroid"), str) or operation.get(
+                "about", "centroid"
+            ) not in {"centroid", "stage center"}:
+                raise ModelResponseError(
+                    f"Operation {index} about must be centroid or stage center."
                 )
         elif operation_name == "v":
             _validate_operation_number(
@@ -862,6 +919,14 @@ def deterministic_edit_for_instruction(state, instruction):
             "explanation": "Arrange the dancers in two nested Vs.",
         }
 
+    if re.search(
+        r"\b(?:stagger(?:ed|ing)?|rigid|natural(?:ly)?|organic(?:ally)?|"
+        r"flow(?:ing)?|less\s+predictable)\b",
+        instruction,
+        flags=re.IGNORECASE,
+    ):
+        return None
+
     grid_match = re.search(
         r"\b(\d{1,2})\s+(?:lines?|rows?)\s+of\s+(\d{1,2})\b",
         instruction,
@@ -1086,7 +1151,13 @@ def _request_model_content(messages, model, api_key, open_url, use_json_mode=Tru
     return content, use_json_mode, usage or None
 
 
-def request_model_edit(payload, api_key, model=DEFAULT_MODEL, open_url=urlopen):
+def request_model_edit(
+    payload,
+    api_key,
+    model=DEFAULT_MODEL,
+    open_url=urlopen,
+    revision_feedback=None,
+):
     state, formation_index, instruction, layout_context = validate_edit_request(payload)
     selected_ids = set(payload.get("selectedDancerIds", []))
     selected_names = [
@@ -1115,6 +1186,19 @@ def request_model_edit(payload, api_key, model=DEFAULT_MODEL, open_url=urlopen):
         'adjacentPairs:[{"dancers":["Maya","Jo"],"row":"front"}]; each dancer may appear '
         "in only one pair. distribute_rows(dancers, toleranceFt?) and "
         "distribute_columns(dancers, toleranceFt?) evenly distribute existing groups. "
+        "stagger_rows(dancers, offsetFt, direction, toleranceFt?) shifts alternate existing "
+        "rows horizontally; direction is stage_left or stage_right. Example: "
+        '"make the lines (horizontal) staggered" -> '
+        '{"ops":[{"op":"stagger_rows","dancers":"all","offsetFt":2,'
+        '"direction":"stage_right"}],"explanation":"Offset alternating horizontal lines."}. '
+        "rotate(dancers, degrees, about=centroid) rotates the selected group; about may be "
+        "centroid or stage center. Combine these with scale, distribute_rows, "
+        "distribute_columns, and move_group_to for reusable multi-step transformations. "
+        "Preserve dancer identities, grouping, and existing relative positions unless the "
+        "instruction asks to change them. "
+        "When revisionFeedback is supplied, use its geometry failure to revise the previous "
+        "plan, changing only what is needed to satisfy stage bounds and preserving the user's "
+        "intent. Return a complete replacement plan, not a patch. "
         "v(dancers, openingAngleDeg=90, tip=downstage, perSide?, tipDancer?) creates a V "
         "with one dancer on the shared tip and the remaining dancers divided between both arms. "
         "For an even roster, the arms may differ by one dancer. Use perSide=N for exactly N "
@@ -1227,6 +1311,10 @@ def request_model_edit(payload, api_key, model=DEFAULT_MODEL, open_url=urlopen):
         },
         ensure_ascii=False,
     )
+    if revision_feedback is not None:
+        user_context = json.loads(user_message)
+        user_context["revisionFeedback"] = revision_feedback
+        user_message = json.dumps(user_context, ensure_ascii=False)
     messages = [
         {"role": "system", "content": system_message},
         {"role": "user", "content": user_message},
@@ -1503,7 +1591,31 @@ class AppHandler(SimpleHTTPRequestHandler):
             f"{json.dumps({'instruction': instruction}, ensure_ascii=False)}",
             flush=True,
         )
-        deterministic_result = deterministic_edit_for_instruction(state, instruction)
+        selected_ids = set(payload.get("selectedDancerIds", []))
+        selected_names = [
+            dancer["name"] for dancer in state["dancers"] if dancer["id"] in selected_ids
+        ]
+        try:
+            revision_feedback = (
+                validate_revision_feedback(
+                    payload["revisionFeedback"],
+                    state,
+                    payload["formationIndex"],
+                    instruction,
+                    selected_names,
+                )
+                if "revisionFeedback" in payload
+                else None
+            )
+        except (EditRequestError, ModelResponseError) as error:
+            self.send_json(400, {"error": str(error)})
+            return
+
+        deterministic_result = (
+            deterministic_edit_for_instruction(state, instruction)
+            if revision_feedback is None
+            else None
+        )
         if deterministic_result is not None:
             deterministic_result["source"] = "deterministic"
             print(
@@ -1524,6 +1636,7 @@ class AppHandler(SimpleHTTPRequestHandler):
                 payload,
                 api_key,
                 os.environ.get("OPENROUTER_MODEL", DEFAULT_MODEL).strip() or DEFAULT_MODEL,
+                revision_feedback=revision_feedback,
             )
         except ModelResponseError as error:
             message = (

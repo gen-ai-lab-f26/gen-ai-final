@@ -592,3 +592,16 @@ The test started with 16 dancers randomly and semi-evenly scattered on screen. T
 - **Regression coverage:** contraction paraphrases, front-row contraction, dismissed preview issues, and spacing issues in other formations.
 - **Results:** `python3 -m unittest -v` passed **66/66**; `python3 evals/run_eval.py --offline` passed **36/36**; Python compilation and `git diff --check` passed. No live AI requests, deployment, commit, or push.
 - **Offline report:** `evals/results/20261206T2228500500.md`
+
+## AI-assisted transformation plans — 2026-12-06
+
+- **Changes:** abstract transformation language now routes to the model rather than broad deterministic spacing shortcuts. Structured plans can compose existing scale, redistribution, and alignment operations with new bounded `stagger_rows` and `rotate` operations; deterministic geometry resolves positions and enforces stage margins. If geometry rejects a plan for a hard constraint, the browser sends the validated plan and failure back for one replacement plan before preview. Existing preview/approval, spacing override, and single-edit Undo behavior remain in the browser flow.
+- **Regression coverage:** abstract stagger/rigidity/natural-spread routing; composed operation validation; geometry-failure revision before preview; sequential abstract follow-up transformations and Undo.
+- **Results:** targeted revision/follow-up browser tests passed **2/2**; full `python3 -m unittest -v` passed **71/71**; `python3 evals/run_eval.py --offline` passed **36/36**; JavaScript syntax parsing and `git diff --check` passed. No live AI requests, deployment, commit, or push.
+- **Offline report:** `evals/results/20261206T2310290500.md`
+
+## Explicit horizontal stagger wording — 2026-12-06
+
+- **Changes:** added a direct model-prompt example for “make the lines (horizontal) staggered,” specifying the validated `stagger_rows` plan shape.
+- **Regression coverage:** verifies the exact wording bypasses deterministic routing, the structured plan validates, and the model prompt includes the example.
+- **Results:** full `python3 -m unittest -v` passed **71/71**; targeted model-routing tests passed **2/2**; `git diff --check` passed. No live AI requests.

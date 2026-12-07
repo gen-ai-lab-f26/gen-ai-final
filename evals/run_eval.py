@@ -135,12 +135,24 @@ def install_state(page, state):
 def validate_offline_payload(payload, reply):
     try:
         state, formation_index, instruction, _layout = server.validate_edit_request(payload)
+        selected_ids = set(payload.get("selectedDancerIds", []))
+        selected_names = [
+            dancer["name"] for dancer in state["dancers"] if dancer["id"] in selected_ids
+        ]
+        if "revisionFeedback" in payload:
+            server.validate_revision_feedback(
+                payload["revisionFeedback"],
+                state,
+                formation_index,
+                instruction,
+                selected_names,
+            )
         server.validate_model_edit(
             reply,
             state,
             formation_index,
             instruction,
-            selected_dancer_names=[],
+            selected_dancer_names=selected_names,
         )
         return None
     except (server.EditRequestError, server.ModelResponseError) as error:
@@ -208,7 +220,14 @@ def prepare_offline_route(page, replies):
         try:
             payload = request.post_data_json
             case_id = page.evaluate("window.__evalCaseId")
-            reply = copy.deepcopy(replies[case_id])
+            configured_reply = replies[case_id]
+            sequence = configured_reply.get("steps", [configured_reply])
+            step_index = page.evaluate("window.__evalRequestCount || 0")
+            reply = copy.deepcopy(sequence[min(step_index, len(sequence) - 1)])
+            page.evaluate(
+                "(count) => { window.__evalRequestCount = count + 1; }",
+                step_index,
+            )
             page.evaluate(
                 "(ops) => { window.__evalRawOps = ops; }",
                 reply.get("ops"),
@@ -241,7 +260,7 @@ def submit_case(page, case, state, already_installed=False):
     if not already_installed:
         install_state(page, state)
     page.evaluate(
-        "(caseId) => { window.__evalCaseId = caseId; window.__evalResponseOutcome = null; window.__evalRawOps = null; }",
+        "(caseId) => { window.__evalCaseId = caseId; window.__evalResponseOutcome = null; window.__evalRawOps = null; window.__evalRequestCount = 0; }",
         case["id"],
     )
     page.locator("#ai-edit-instruction").fill(case["prompt"])

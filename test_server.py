@@ -21,6 +21,7 @@ from server import (
     request_model_edit,
     validate_edit_request,
     validate_model_edit,
+    validate_revision_feedback,
     validate_runtime_configuration,
     load_dotenv,
     main,
@@ -431,6 +432,113 @@ class EditApiTests(unittest.TestCase):
             result["ops"],
         )
 
+    def test_abstract_transformation_requests_are_left_for_ai_interpretation(self):
+        state = example_payload()["state"]
+        for instruction in (
+            "make each line staggered horizontally",
+            "make the lines (horizontal) staggered",
+            "make the formation less rigid",
+            "spread everyone out more naturally",
+        ):
+            with self.subTest(instruction=instruction):
+                self.assertIsNone(deterministic_edit_for_instruction(state, instruction))
+
+        instruction = "make the lines (horizontal) staggered"
+        result = validate_model_edit(
+            {
+                "ops": [{
+                    "op": "stagger_rows",
+                    "dancers": "all",
+                    "offsetFt": 2,
+                    "direction": "stage_right",
+                }],
+                "explanation": "Offset alternating horizontal lines.",
+            },
+            state,
+            0,
+            instruction,
+        )
+        self.assertEqual(result["ops"][0]["op"], "stagger_rows")
+
+    def test_composed_geometric_plan_and_revision_feedback_are_validated(self):
+        payload = example_payload()
+        operations = [
+            {
+                "op": "stagger_rows",
+                "dancers": "all",
+                "offsetFt": 2,
+                "direction": "stage_right",
+            },
+            {"op": "scale", "dancers": "all", "factor": 1.1, "about": "centroid"},
+            {"op": "rotate", "dancers": "all", "degrees": 5, "about": "stage center"},
+            {"op": "distribute_rows", "dancers": "all"},
+            {"op": "move_group_to", "dancers": "all", "region": "center"},
+        ]
+        plan = validate_model_edit(
+            {"ops": operations},
+            payload["state"],
+            payload["formationIndex"],
+            payload["instruction"],
+        )
+        self.assertEqual(plan["ops"], operations)
+        feedback = validate_revision_feedback(
+            {
+                "plan": operations,
+                "failure": "rotate: Maya is outside the 2 ft stage margin.",
+            },
+            payload["state"],
+            payload["formationIndex"],
+            payload["instruction"],
+            [],
+        )
+        self.assertEqual(feedback["plan"], operations)
+        with self.assertRaisesRegex(EditRequestError, "500 characters"):
+            validate_revision_feedback(
+                {"plan": operations, "failure": "x" * 501},
+                payload["state"],
+                payload["formationIndex"],
+                payload["instruction"],
+                [],
+            )
+
+    def test_revision_feedback_is_included_in_model_context(self):
+        payload = example_payload()
+        feedback = {
+            "plan": [{
+                "op": "rotate",
+                "dancers": "all",
+                "degrees": 90,
+                "about": "stage center",
+            }],
+            "failure": "Maya is outside the 2 ft stage margin.",
+        }
+        raw_reply = json.dumps({
+            "ops": [{
+                "op": "rotate",
+                "dancers": "all",
+                "degrees": 30,
+                "about": "centroid",
+            }],
+            "explanation": "Adjusted the rotation to stay within the stage.",
+        })
+        calls = []
+
+        def fake_open_url(request, timeout):
+            calls.append(json.loads(request.data))
+            return MockResponse({"choices": [{"message": {"content": raw_reply}}]})
+
+        with redirect_stdout(io.StringIO()):
+            result = request_model_edit(
+                payload,
+                "test-key",
+                open_url=fake_open_url,
+                revision_feedback=feedback,
+            )
+        sent_context = json.loads(calls[0]["messages"][1]["content"])
+        self.assertEqual(sent_context["revisionFeedback"], feedback)
+        self.assertIn("revisionFeedback", calls[0]["messages"][0]["content"])
+        self.assertEqual(result["ops"][0]["degrees"], 30)
+
     def test_request_requires_selected_formation_and_instruction(self):
         payload = example_payload()
         payload["formationIndex"] = 2
@@ -763,6 +871,8 @@ class EditApiTests(unittest.TestCase):
         self.assertIn('"op":"rings","dancers":"all","count":2', system_prompt)
         self.assertIn('"op":"add_dancers","count":4', system_prompt)
         self.assertIn('"op":"set_color","dancers":"back row"', system_prompt)
+        self.assertIn('"make the lines (horizontal) staggered"', system_prompt)
+        self.assertIn('"op":"stagger_rows","dancers":"all","offsetFt":2', system_prompt)
         self.assertIn(
             "Do not refuse a requested layout only because dancer spacing may fall below minimum",
             system_prompt,

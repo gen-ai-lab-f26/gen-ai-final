@@ -1878,9 +1878,16 @@ function layout(positions, dancers, parameters, stage, settings = {}) {
   const heightLimit = unitHeight > 1e-9 ? area.heightFt / unitHeight : Infinity;
   const fitSpacing = Math.min(widthLimit, heightLimit);
   if (fitSpacing < spacingFt - 1e-9) {
-    if (fitSpacing >= minSpacingFt) {
+    if (fitSpacing > 0 && (
+      fitSpacing >= minSpacingFt ||
+      settings.allowSpacingViolations === true
+    )) {
       spacingFt = fitSpacing;
-      warnings.push("Layout spacing reduced to fit the stage margin.");
+      warnings.push(
+        fitSpacing < minSpacingFt
+          ? "Warning: layout spacing is below the minimum dancer spacing."
+          : "Layout spacing reduced to fit the stage margin.",
+      );
     } else {
       spacingFt = minSpacingFt;
       warnings.push("Warning: layout cannot fit within the stage margin at minimum spacing.");
@@ -2272,6 +2279,7 @@ function createVPositions(
   stage,
   marginFt,
   minSpacingFt = 3,
+  allowSpacingViolations = false,
 ) {
   const center = meanPoint(positions, dancerIds);
   const axis = normalizeVector(centerline);
@@ -2355,7 +2363,25 @@ function createVPositions(
     const fittedX = Math.max(1, Math.floor(stepX * fitScale));
     const fittedY = Math.max(1, Math.floor(stepY * fitScale));
     if (Math.hypot(fittedX, fittedY) < minSpacingFt) {
-      throw new Error("The V cannot fit inside the stage while preserving minimum spacing.");
+      if (fittedSpacing > minSpacingFt + 1e-8) {
+        return createVPositions(
+          positions,
+          dancerIds,
+          tipId,
+          leftIds,
+          rightIds,
+          centerline,
+          openingAngleDeg,
+          minSpacingFt,
+          stage,
+          marginFt,
+          minSpacingFt,
+          allowSpacingViolations,
+        );
+      }
+      if (!allowSpacingViolations) {
+        throw new Error("The V cannot fit inside the stage while preserving minimum spacing.");
+      }
     }
     stepX = fittedX;
     stepY = fittedY;
@@ -2379,23 +2405,30 @@ function createVPositions(
   const unselectedIds = Object.keys(positions).filter(
     (dancerId) => !dancerIds.includes(dancerId),
   );
-  let bestShift = null;
-  for (let shiftX = minShiftX; shiftX <= maxShiftX; shiftX += 1) {
-    for (let shiftY = minShiftY; shiftY <= maxShiftY; shiftY += 1) {
-      const collides = dancerIds.some((dancerId) =>
-        unselectedIds.some((otherId) =>
-          Math.hypot(
-            generated[dancerId].x + shiftX - positions[otherId].x,
-            generated[dancerId].y + shiftY - positions[otherId].y,
-          ) < minSpacingFt - 1e-8,
-        ),
-      );
-      if (collides) continue;
-      const score = shiftX * shiftX + shiftY * shiftY;
-      if (!bestShift || score < bestShift.score) {
-        bestShift = { x: shiftX, y: shiftY, score };
+  const findBestShift = (collisionLimit) => {
+    let bestShift = null;
+    for (let shiftX = minShiftX; shiftX <= maxShiftX; shiftX += 1) {
+      for (let shiftY = minShiftY; shiftY <= maxShiftY; shiftY += 1) {
+        const collides = dancerIds.some((dancerId) =>
+          unselectedIds.some((otherId) =>
+            Math.hypot(
+              generated[dancerId].x + shiftX - positions[otherId].x,
+              generated[dancerId].y + shiftY - positions[otherId].y,
+            ) < collisionLimit,
+          ),
+        );
+        if (collides) continue;
+        const score = shiftX * shiftX + shiftY * shiftY;
+        if (!bestShift || score < bestShift.score) {
+          bestShift = { x: shiftX, y: shiftY, score };
+        }
       }
     }
+    return bestShift;
+  };
+  let bestShift = findBestShift(minSpacingFt - 1e-8);
+  if (!bestShift && allowSpacingViolations) {
+    bestShift = findBestShift(1e-8);
   }
   if (!bestShift) {
     throw new Error("The V cannot fit without crowding dancers outside the selection.");
@@ -2514,6 +2547,108 @@ function makeV(positions, dancerIds, operation, stage, settings) {
     stage,
     settings.marginFt ?? 2,
     settings.minSpacingFt ?? 3,
+    settings.allowSpacingViolations === true,
+  );
+}
+
+function makeDoubleV(positions, dancerIds, operation, stage, settings) {
+  if (dancerIds.length < 6) {
+    throw new Error("A double V requires at least six dancers.");
+  }
+  const openingAngleDeg = operation.openingAngleDeg ?? 90;
+  if (
+    !Number.isFinite(openingAngleDeg) ||
+    openingAngleDeg <= 0 ||
+    openingAngleDeg >= 180
+  ) {
+    throw new Error("openingAngleDeg must be between 0 and 180.");
+  }
+  const tip = operation.tip ?? "downstage";
+  if (tip !== "downstage" && tip !== "upstage") {
+    throw new Error("tip must be downstage or upstage.");
+  }
+
+  const halfAngle = (openingAngleDeg * Math.PI) / 360;
+  const horizontalRatio = Math.sin(halfAngle);
+  const verticalRatio = Math.cos(halfAngle);
+  const spacingFt = Math.max(settings.minSpacingFt ?? 3, 0.5);
+  const armCounts = Array(4).fill(Math.floor((dancerIds.length - 2) / 4));
+  const extraArmSlots = (dancerIds.length - 2) % 4;
+  for (let index = 0; index < extraArmSlots; index += 1) {
+    armCounts[index] += 1;
+  }
+  const innerTipOffsetFt = spacingFt / horizontalRatio;
+  const outerSpacingFt = Math.max(
+    spacingFt,
+    ...[
+      [armCounts[0], armCounts[2]],
+      [armCounts[1], armCounts[3]],
+    ].map(([outerCount, innerCount]) =>
+      outerCount > 0
+        ? (innerTipOffsetFt / verticalRatio + innerCount * spacingFt) / outerCount
+        : spacingFt,
+    ),
+  );
+  const upstageSign = tip === "downstage" ? -1 : 1;
+  const slots = [{ x: 0, y: 0 }, { x: 0, y: upstageSign * innerTipOffsetFt }];
+  const arms = [
+    { count: armCounts[0], side: -1, spacingFt: outerSpacingFt, offsetYFt: 0 },
+    { count: armCounts[1], side: 1, spacingFt: outerSpacingFt, offsetYFt: 0 },
+    {
+      count: armCounts[2],
+      side: -1,
+      spacingFt,
+      offsetYFt: innerTipOffsetFt,
+    },
+    {
+      count: armCounts[3],
+      side: 1,
+      spacingFt,
+      offsetYFt: innerTipOffsetFt,
+    },
+  ];
+  const maxArmCount = Math.max(...armCounts);
+  for (let level = 1; level <= maxArmCount; level += 1) {
+    arms.forEach((arm) => {
+      if (arm.count < level) return;
+      slots.push({
+        x: arm.side * horizontalRatio * arm.spacingFt * level,
+        y:
+          upstageSign *
+          (arm.offsetYFt + verticalRatio * arm.spacingFt * level),
+      });
+    });
+  }
+
+  const center = slots.reduce(
+    (total, point) => ({
+      x: total.x + point.x / slots.length,
+      y: total.y + point.y / slots.length,
+    }),
+    { x: 0, y: 0 },
+  );
+  const maxOffsetX = Math.max(...slots.map((point) => Math.abs(point.x - center.x)));
+  const maxOffsetY = Math.max(...slots.map((point) => Math.abs(point.y - center.y)));
+  const marginFt = settings.marginFt ?? 2;
+  const availableWidth = stage.widthFt - 2 * marginFt;
+  const availableDepth = stage.depthFt - 2 * marginFt;
+  const scale = Math.min(
+    1,
+    availableWidth / Math.max(2 * maxOffsetX, 1e-9),
+    availableDepth / Math.max(2 * maxOffsetY, 1e-9),
+  );
+  if (!Number.isFinite(scale) || scale <= 0) {
+    throw new Error("The double V cannot fit inside the stage margins.");
+  }
+
+  return Object.fromEntries(
+    dancerIds.map((dancerId, index) => [
+      dancerId,
+      {
+        x: stage.widthFt / 2 + (slots[index].x - center.x) * scale,
+        y: stage.depthFt / 2 + (slots[index].y - center.y) * scale,
+      },
+    ]),
   );
 }
 
@@ -2697,7 +2832,11 @@ function scaleGroup(positions, dancerIds, factor, about, stage, marginFt) {
       y: pivot.y + (positions[dancerId].y - pivot.y) * appliedFactor,
     };
   });
-  return result;
+  const adjustments =
+    factor > 1 && appliedFactor < factor - 1e-8
+      ? ["Expansion limited to the largest scale that fits within the stage margins."]
+      : [];
+  return { positions: result, adjustments, reports: [] };
 }
 
 function tidyShape(positions, dancerIds, shape, stage, settings) {
@@ -2715,6 +2854,7 @@ function tidyShape(positions, dancerIds, shape, stage, settings) {
       stage,
       settings.marginFt ?? 2,
       settings.minSpacingFt ?? 3,
+      settings.allowSpacingViolations === true,
     );
     return generated;
   }
@@ -2786,7 +2926,14 @@ function makeConcentricRings(positions, dancerIds, ringCount, stage, settings) {
     desiredSpacingFt,
     maxRadius / unitRadii[unitRadii.length - 1],
   );
-  if (!Number.isFinite(spacingFt) || spacingFt < minSpacingFt - 1e-8) {
+  if (
+    !Number.isFinite(spacingFt) ||
+    spacingFt <= 0 ||
+    (
+      settings.allowSpacingViolations !== true &&
+      spacingFt < minSpacingFt - 1e-8
+    )
+  ) {
     throw new Error("Concentric rings cannot fit with the minimum dancer spacing.");
   }
   const radii = unitRadii.map((radius) => radius * spacingFt);
@@ -3118,6 +3265,7 @@ function applyStructuredOperations(
       "distribute_rows",
       "distribute_columns",
       "v",
+      "double_v",
       "tidy",
       "scale",
       "compact",
@@ -3204,6 +3352,15 @@ function applyStructuredOperations(
         adjustments: [],
         reports: [],
       };
+    } else if (operation.op === "double_v") {
+      applied = {
+        positions: {
+          ...before,
+          ...makeDoubleV(before, targetIds, operation, stage, settings),
+        },
+        adjustments: [],
+        reports: [],
+      };
     } else if (operation.op === "tidy") {
       applied = {
         positions: {
@@ -3214,18 +3371,14 @@ function applyStructuredOperations(
         reports: [],
       };
     } else if (operation.op === "scale" || operation.op === "compact") {
-      applied = {
-        positions: scaleGroup(
-          before,
-          targetIds,
-          operation.op === "compact" ? 0.7 : operation.factor,
-          operation.about ?? "centroid",
-          stage,
-          settings.marginFt ?? 2,
-        ),
-        adjustments: [],
-        reports: [],
-      };
+      applied = scaleGroup(
+        before,
+        targetIds,
+        operation.op === "compact" ? 0.7 : operation.factor,
+        operation.about ?? "centroid",
+        stage,
+        settings.marginFt ?? 2,
+      );
     } else if (operation.op === "rings") {
       const ringResult = makeConcentricRings(
         before,

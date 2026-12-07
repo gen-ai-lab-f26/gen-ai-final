@@ -223,6 +223,153 @@ class EditApiTests(unittest.TestCase):
         )
         self.assertEqual(accepted["ops"][1]["op"], "v")
 
+    def test_double_v_request_uses_dedicated_operation_and_requires_six_dancers(self):
+        state = example_payload()["state"]
+        for index in range(3, 7):
+            dancer_id = f"d{index:02}"
+            state["dancers"].append(
+                {
+                    "id": dancer_id,
+                    "name": f"Dancer {index}",
+                    "color": "--color-dancer-grey",
+                }
+            )
+            state["formations"][0]["positions"][dancer_id] = {
+                "x": index / 8,
+                "y": index / 8,
+            }
+
+        result = deterministic_edit_for_instruction(state, "make a double V formation")
+        self.assertEqual(result["ops"], [{
+            "op": "double_v",
+            "dancers": [dancer["name"] for dancer in state["dancers"]],
+        }])
+        validated = validate_model_edit(
+            {"ops": [{"op": "double_v", "dancers": "all"}]},
+            state,
+            0,
+            "make a double V",
+        )
+        self.assertEqual(validated["ops"][0]["op"], "double_v")
+        spread_existing = deterministic_edit_for_instruction(
+            state,
+            "make the double V formation more spread out",
+        )
+        self.assertEqual(
+            spread_existing["ops"],
+            [{
+                "op": "scale",
+                "dancers": "all",
+                "factor": 1.25,
+                "about": "stage center",
+            }],
+        )
+        make_double_v_more_spread = deterministic_edit_for_instruction(
+            state,
+            "make a double V more spread out",
+        )
+        self.assertEqual(
+            make_double_v_more_spread["ops"],
+            [{
+                "op": "scale",
+                "dancers": "all",
+                "factor": 1.25,
+                "about": "stage center",
+            }],
+        )
+        explicitly_create_and_spread = deterministic_edit_for_instruction(
+            state,
+            "create a new double V and spread it out",
+        )
+        self.assertEqual(
+            [operation["op"] for operation in explicitly_create_and_spread["ops"]],
+            ["double_v", "scale"],
+        )
+        nested_follow_up = deterministic_edit_for_instruction(
+            state,
+            "make nested double V more spread out",
+        )
+        self.assertEqual(nested_follow_up["ops"][0]["op"], "scale")
+        generic_follow_up = deterministic_edit_for_instruction(
+            state,
+            "make it more spread out",
+        )
+        self.assertEqual(generic_follow_up["ops"][0]["op"], "scale")
+        for instruction in (
+            "make this formation more spread out",
+            "space them out",
+            "give everyone more room",
+            "widen it",
+            "make the formation less cramped",
+            "a bit more space",
+            "increase dancer spacing",
+            "more spread out",
+            "spread out a bit more",
+            "open up the formation",
+        ):
+            with self.subTest(instruction=instruction):
+                result = deterministic_edit_for_instruction(state, instruction)
+                self.assertEqual(
+                    result["ops"],
+                    [{
+                        "op": "scale",
+                        "dancers": "all",
+                        "factor": 1.25,
+                        "about": "stage center",
+                    }],
+                )
+        for instruction in (
+            "make this less spread out",
+            "make the formation less spread out",
+            "make it tighter",
+            "bring everyone closer together",
+            "make the dancers closer together",
+            "make the front row less spread out",
+        ):
+            with self.subTest(instruction=instruction):
+                result = deterministic_edit_for_instruction(state, instruction)
+                expected_dancers = (
+                    "front row"
+                    if "front row" in instruction
+                    else "all"
+                )
+                expected_about = (
+                    "centroid"
+                    if expected_dancers == "front row"
+                    else "stage center"
+                )
+                self.assertEqual(
+                    result["ops"],
+                    [{
+                        "op": "scale",
+                        "dancers": expected_dancers,
+                        "factor": 0.8,
+                        "about": expected_about,
+                    }],
+                )
+        broad_stage_request = deterministic_edit_for_instruction(
+            state,
+            "spread everyone out across the stage",
+        )
+        self.assertIsNone(broad_stage_request)
+        new_shape_request = deterministic_edit_for_instruction(
+            state,
+            "create a new V and spread it out",
+        )
+        self.assertIsNone(new_shape_request)
+
+        too_few_dancers = {
+            **state,
+            "dancers": state["dancers"][:5],
+        }
+        with self.assertRaisesRegex(ModelResponseError, "at least six dancers"):
+            validate_model_edit(
+                {"ops": [{"op": "double_v", "dancers": "all"}]},
+                too_few_dancers,
+                0,
+                "make a double V",
+            )
+
     def test_grid_request_selects_requested_roster_count_and_center_anchor(self):
         state = example_payload()["state"]
         state["dancers"].extend(
@@ -611,10 +758,16 @@ class EditApiTests(unittest.TestCase):
         self.assertIn('"extent":"wide"', system_prompt)
         self.assertIn('"op":"remove_dancers","dancers":["Jo"]', system_prompt)
         self.assertIn('"op":"remove_dancers","dancers":["Alex"]', system_prompt)
+        self.assertIn('"op":"double_v","dancers":"all"', system_prompt)
         self.assertIn('"region":"upstage"', system_prompt)
         self.assertIn('"op":"rings","dancers":"all","count":2', system_prompt)
         self.assertIn('"op":"add_dancers","count":4', system_prompt)
         self.assertIn('"op":"set_color","dancers":"back row"', system_prompt)
+        self.assertIn(
+            "Do not refuse a requested layout only because dancer spacing may fall below minimum",
+            system_prompt,
+        )
+        self.assertIn("Stage margins and valid positions remain hard constraints", system_prompt)
         self.assertIn("[AI layout context]", output.getvalue())
         self.assertIn("[AI model ops, attempt 1]", output.getvalue())
         self.assertEqual(result["ops"][0]["op"], "move_group_to")
@@ -729,11 +882,30 @@ class EditApiTests(unittest.TestCase):
 
     def test_edit_audit_logs_ops_resolved_names_and_assertion_failures(self):
         audit = {
+            "instruction": "Make the current formation more spread out.",
+            "source": "model",
             "ops": [{"op": "layout", "kind": "circle", "dancers": "back row"}],
             "selectorResolutions": [
                 {"operation": 1, "selector": "back row", "names": ["Maya", "Jo"]}
             ],
             "assertionFailure": "Maya shares a slot with Jo.",
+            "trace": {
+                "instruction": "Make the current formation more spread out.",
+                "source": "model",
+                "beforePositionsFt": {
+                    "d01": {"xFt": 10, "yFt": 15},
+                    "d02": {"xFt": 30, "yFt": 15},
+                },
+                "afterPositionsFt": {
+                    "d01": {"xFt": 8, "yFt": 15},
+                    "d02": {"xFt": 32, "yFt": 15},
+                },
+                "validation": {
+                    "stageBoundsPassed": True,
+                    "issueCounts": {"spacing": 1, "sprint": 0, "data": 0},
+                    "reports": [],
+                },
+            },
         }
         body = json.dumps(audit).encode("utf-8")
         handler = object.__new__(AppHandler)
@@ -753,8 +925,50 @@ class EditApiTests(unittest.TestCase):
         self.assertIn('"kind": "circle"', logs)
         self.assertIn("[AI edit selector resolutions]", logs)
         self.assertIn('"names": ["Maya", "Jo"]', logs)
+        self.assertIn("[AI edit outcome]", logs)
+        self.assertIn('"source": "model"', logs)
+        self.assertIn("[AI edit trace]", logs)
+        self.assertIn('"xFt": 8', logs)
         self.assertIn("[AI edit assertion failure]", logs)
         self.assertIn("Maya shares a slot with Jo.", logs)
+
+    def test_api_edit_logs_deterministic_source_and_returns_scale_operation(self):
+        expected_ops = [{
+            "op": "scale",
+            "dancers": "all",
+            "factor": 1.25,
+            "about": "stage center",
+        }]
+        logs = []
+        for instruction in (
+            "make the existing double V more spread out",
+            "make this formation more spread out",
+            "spread out a bit more",
+        ):
+            with self.subTest(instruction=instruction):
+                payload = example_payload()
+                payload["instruction"] = instruction
+                body = json.dumps(payload).encode("utf-8")
+                handler = object.__new__(AppHandler)
+                handler.path = "/api/edit"
+                handler.headers = {"Content-Length": str(len(body))}
+                handler.rfile = io.BytesIO(body)
+                handler.require_access = lambda: True
+                responses = []
+                handler.send_json = lambda status, data: responses.append((status, data))
+
+                output = io.StringIO()
+                with redirect_stdout(output):
+                    handler.do_POST()
+
+                self.assertEqual(len(responses), 1)
+                status, response = responses[0]
+                self.assertEqual(status, 200)
+                self.assertEqual(response["source"], "deterministic")
+                self.assertEqual(response["ops"], expected_ops)
+                logs.append(output.getvalue())
+        self.assertIn("[AI edit request]", "".join(logs))
+        self.assertIn("[AI edit source=deterministic ops]", "".join(logs))
 
     def test_json_mode_unsupported_falls_back_without_response_format(self):
         payload = example_payload()

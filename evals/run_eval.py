@@ -299,6 +299,8 @@ def run_case(page, case, repeat=1):
             try:
                 page.locator("#ai-accept").wait_for(state="visible", timeout=5_000)
                 page.locator("#ai-accept").click()
+                if page.locator("#ai-accept").inner_text().casefold() == "apply anyway":
+                    page.locator("#ai-accept").click()
                 accepted = True
                 after = snapshot(page, selected_formation=True)
                 page.evaluate("window.undoLastAcceptedAIEdit()")

@@ -155,6 +155,8 @@ const aiPreviewPanel = document.querySelector("#ai-preview");
 const aiPreviewExplanation = document.querySelector("#ai-preview-explanation");
 const aiAcceptButton = document.querySelector("#ai-accept");
 const aiRejectButton = document.querySelector("#ai-reject");
+const spacingOverrideWarning = document.querySelector("#spacing-override-warning");
+const spacingOverrideMessage = document.querySelector("#spacing-override-message");
 const aiUndoButton = document.querySelector("#ai-undo");
 const saveJsonButton = document.querySelector("#save-json");
 const loadJsonButton = document.querySelector("#load-json");
@@ -397,6 +399,65 @@ function synchronizeFormationPositions() {
         formation.positions[dancer.id] = snapNormalizedPosition(formation.positions[dancer.id]);
       }
     });
+  });
+}
+
+function resizeFormationsForStageChange(previousStage) {
+  const nextStage = stageBlockingState.stage;
+  const requestedScale = Math.sqrt(
+    (nextStage.widthFt * nextStage.depthFt) /
+      (previousStage.widthFt * previousStage.depthFt),
+  );
+  const marginFt = Math.min(2, nextStage.widthFt / 2, nextStage.depthFt / 2);
+  const positions = [];
+  let maximumScale = Number.POSITIVE_INFINITY;
+
+  stageBlockingState.formations.forEach((formation) => {
+    stageBlockingState.dancers.forEach((dancer) => {
+      const position = formation.positions[dancer.id];
+      if (
+        !position ||
+        !Number.isFinite(position.x) ||
+        !Number.isFinite(position.y)
+      ) {
+        return;
+      }
+      const xFt = position.x * previousStage.widthFt;
+      const yFt = position.y * previousStage.depthFt;
+      const offsetXFt = xFt - previousStage.widthFt / 2;
+      const offsetYFt = yFt - previousStage.depthFt / 2;
+      const allowedHalfWidth =
+        position.x < 0 || position.x > 1
+          ? nextStage.widthFt / 2 + 4
+          : Math.max(0, nextStage.widthFt / 2 - marginFt);
+      const allowedHalfDepth = Math.max(
+        0,
+        nextStage.depthFt / 2 - marginFt,
+      );
+      const horizontalLimit =
+        allowedHalfWidth > 0 ? allowedHalfWidth : nextStage.widthFt / 2;
+      const verticalLimit =
+        allowedHalfDepth > 0 ? allowedHalfDepth : nextStage.depthFt / 2;
+      if (Math.abs(offsetXFt) > 0) {
+        maximumScale = Math.min(
+          maximumScale,
+          horizontalLimit / Math.abs(offsetXFt),
+        );
+      }
+      if (Math.abs(offsetYFt) > 0) {
+        maximumScale = Math.min(
+          maximumScale,
+          verticalLimit / Math.abs(offsetYFt),
+        );
+      }
+      positions.push({ position, offsetXFt, offsetYFt });
+    });
+  });
+
+  const scale = Math.min(requestedScale, maximumScale);
+  positions.forEach(({ position, offsetXFt, offsetYFt }) => {
+    position.x = (nextStage.widthFt / 2 + offsetXFt * scale) / nextStage.widthFt;
+    position.y = (nextStage.depthFt / 2 + offsetYFt * scale) / nextStage.depthFt;
   });
 }
 
@@ -922,13 +983,19 @@ function updateAIControls() {
   aiPreviewPanel.hidden = !hasPreview;
 }
 
+function setSpacingOverrideConfirmation(active) {
+  spacingOverrideWarning.hidden = !active;
+  aiAcceptButton.textContent = active ? "Apply Anyway" : "Accept";
+  aiRejectButton.textContent = active ? "Cancel" : "Reject";
+}
+
 function setAIStatus(message, isError = false) {
   aiChatStatus.textContent = message;
   aiChatStatus.classList.toggle("has-error", isError);
 }
 
 function validateAIEditResponse(response) {
-  const allowedResponseKeys = ["ops", "explanation", "usage"];
+  const allowedResponseKeys = ["ops", "explanation", "usage", "source"];
   if (
     !isRecord(response) ||
     Object.keys(response).some((key) => !allowedResponseKeys.includes(key)) ||
@@ -939,6 +1006,9 @@ function validateAIEditResponse(response) {
     throw new Error(AI_FORMAT_ERROR);
   }
   if (typeof response.explanation !== "string") {
+    throw new Error(AI_FORMAT_ERROR);
+  }
+  if ("source" in response && !["deterministic", "model"].includes(response.source)) {
     throw new Error(AI_FORMAT_ERROR);
   }
   if ("usage" in response) {
@@ -1026,12 +1096,15 @@ function validateAIEditResponse(response) {
   const validatedResponse = {
     ops: response.ops,
     explanation: response.explanation.replace(/\s+/g, " ").trim(),
+    source: response.source ?? "unknown",
   };
   if ("usage" in response) validatedResponse.usage = response.usage;
   return validatedResponse;
 }
 
 function resetAIPreview() {
+  setSpacingOverrideConfirmation(false);
+  spacingOverrideMessage.textContent = "";
   previewPositions = null;
   previewFormationIndex = null;
   previewGeometryIssues = [];
@@ -1063,6 +1136,8 @@ async function handleAIEditSubmit(event) {
   if (!instruction || isEditingDisabled()) return;
 
   const audit = {
+    instruction,
+    source: "unknown",
     ops: [],
     selectorResolutions: [],
     assertionFailure: null,
@@ -1105,6 +1180,7 @@ async function handleAIEditSubmit(event) {
     }
 
     const proposal = validateAIEditResponse(responseData);
+    audit.source = proposal.source;
     audit.ops = proposal.ops;
     if (proposal.ops.length === 0) {
       await reportAIAudit(audit);
@@ -1124,6 +1200,7 @@ async function handleAIEditSubmit(event) {
         defaultHoldSec: DEFAULT_FORMATION_HOLD_SEC,
         defaultTransitionSec: DEFAULT_TRANSITION_SEC,
         allowedColorIds: dancerColorIds,
+        allowSpacingViolations: true,
       },
     );
     audit.selectorResolutions = operationResult.selectorResolutions;
@@ -1143,6 +1220,43 @@ async function handleAIEditSubmit(event) {
         positions[dancer.id] = { ...proposedPosition };
       }
     });
+    const proposedIssues = collectGeometryIssues(proposedState);
+    const issueCounts = Object.fromEntries(
+      ["spacing", "sprint", "data"].map((kind) => [
+        kind,
+        proposedIssues.filter((issue) => issue.kind === kind).length,
+      ]),
+    );
+    const positionsInFeet = (state, formation) =>
+      Object.fromEntries(
+        state.dancers.map((dancer) => {
+          const position = formation.positions[dancer.id];
+          return [
+            dancer.id,
+            {
+              xFt: position.x * state.stage.widthFt,
+              yFt: position.y * state.stage.depthFt,
+            },
+          ];
+        }),
+      );
+    audit.trace = {
+      instruction,
+      source: proposal.source,
+      beforePositionsFt: positionsInFeet(
+        stageBlockingState,
+        currentFormation,
+      ),
+      afterPositionsFt: positionsInFeet(
+        proposedState,
+        proposedFormation,
+      ),
+      validation: {
+        stageBoundsPassed: true,
+        issueCounts,
+        reports: operationResult.reports,
+      },
+    };
     if (JSON.stringify(proposedState) === JSON.stringify(stageBlockingState)) {
       await reportAIAudit(audit);
       resetAIPreview();
@@ -1153,7 +1267,6 @@ async function handleAIEditSubmit(event) {
       setAIStatus(noChangeMessage);
       return;
     }
-    const proposedIssues = collectGeometryIssues(proposedState);
 
     previewPositions = positions;
     previewFormationIndex = proposedFormationIndex;
@@ -1167,11 +1280,8 @@ async function handleAIEditSubmit(event) {
       .join(" ");
     aiPreviewExplanation.textContent = previewExplanation;
     aiPreviewPanel.hidden = false;
-    setAIStatus(
-      stageBlockingState.settings.geometryChecksEnabled
-        ? "Preview ready. Review the ghost dancers and geometry checks."
-        : "Preview ready. Review the ghost dancers.",
-    );
+    await reportAIAudit(audit);
+    setAIStatus("");
     refreshFormationIssueBadges();
     geometryIssueListSignature = null;
     updateFormationControls();
@@ -1206,8 +1316,51 @@ async function handleAIEditSubmit(event) {
   }
 }
 
+function showSpacingOverrideWarning(issues) {
+  const minimumSpacingFt = stageBlockingState.settings.minSpacingFt;
+  spacingOverrideMessage.textContent =
+    `The preview has ${issues.length} dancer pair${issues.length === 1 ? "" : "s"} ` +
+    `closer than the minimum spacing of ${formatFeet(minimumSpacingFt)}.`;
+  setSpacingOverrideConfirmation(true);
+}
+
 function acceptAIPreview() {
-  if (previewPositions === null || previewFormationIndex === null) return;
+  if (
+    previewPositions === null ||
+    previewFormationIndex === null ||
+    previewState === null
+  ) {
+    return;
+  }
+  if (!spacingOverrideWarning.hidden) {
+    applyAIPreview();
+    return;
+  }
+  const spacingIssues = GeometryIssueUI.withoutDismissed(
+    previewGeometryIssues.filter(
+      (issue) =>
+        issue.kind === "spacing" &&
+        issue.formationIndex === previewFormationIndex,
+    ),
+    previewState,
+    currentPerformanceId,
+    dismissedSpacingIssueKeys,
+  );
+  if (spacingIssues.length > 0) {
+    showSpacingOverrideWarning(spacingIssues);
+    return;
+  }
+  applyAIPreview();
+}
+
+function applyAIPreview() {
+  if (
+    previewPositions === null ||
+    previewFormationIndex === null ||
+    previewState === null
+  ) {
+    return;
+  }
   const previousState = JSON.parse(JSON.stringify(stageBlockingState));
   const previousSelectedDancerIds = [...selectedDancerIds];
   const acceptedState = JSON.parse(JSON.stringify(previewState));
@@ -1241,6 +1394,11 @@ function acceptAIPreview() {
 
 function rejectAIPreview() {
   if (previewPositions === null) return;
+  if (!spacingOverrideWarning.hidden) {
+    setSpacingOverrideConfirmation(false);
+    setAIStatus("");
+    return;
+  }
   resetAIPreview();
   setAIStatus("Preview rejected. The formation was not changed.");
   updateFormationControls();
@@ -1362,6 +1520,8 @@ function parsePositiveInput(input, label) {
 
 function handleGeometrySettingsChange(event) {
   const settings = stageBlockingState.settings;
+  const previousStage = { ...stageBlockingState.stage };
+  let stageDimensionsChanged = false;
   if (event.target === stageWidthInput || event.target === stageDepthInput) {
     const input = event.target;
     const dimensionName = input === stageWidthInput ? "Stage width" : "Stage depth";
@@ -1374,6 +1534,7 @@ function handleGeometrySettingsChange(event) {
     }
     if (input === stageWidthInput) stageBlockingState.stage.widthFt = dimension;
     else stageBlockingState.stage.depthFt = dimension;
+    stageDimensionsChanged = true;
   } else if (event.target === minSpacingInput) {
     const minSpacingValue = parsePositiveInput(minSpacingInput, "Min closeness");
     if (minSpacingValue === null) return;
@@ -1397,10 +1558,13 @@ function handleGeometrySettingsChange(event) {
     }
     settings.boxFt = boxFt;
   }
-  if (event.target === stageWidthInput || event.target === stageDepthInput) {
+  if (stageDimensionsChanged) {
     stageLayout = null;
+    resizeFormationsForStageChange(previousStage);
+    ensureFormationPositions();
+  } else {
+    synchronizeFormationPositions();
   }
-  synchronizeFormationPositions();
   highlightedDancerIds.clear();
   highlightedIssueKind = null;
   setGeometrySettingsError("");
@@ -1413,6 +1577,7 @@ function handleGeometrySettingsChange(event) {
 function handlePresetChange(event) {
   const input = event.target;
   if (!input.checked) return;
+  let previousStage = null;
   if (input.name === "stage-preset") {
     if (input.value === "custom") {
       customStageControls.hidden = false;
@@ -1420,14 +1585,23 @@ function handlePresetChange(event) {
       stageDepthInput.value = String(stageBlockingState.stage.depthFt);
       return;
     }
+    previousStage = { ...stageBlockingState.stage };
     Object.assign(stageBlockingState.stage, STAGE_PRESETS[input.value]);
+    if (input.value === "small") {
+      stageBlockingState.settings.minSpacingFt = SPACING_PRESETS.tight;
+    }
     stageLayout = null;
   } else if (input.name === "spacing-preset") {
     stageBlockingState.settings.minSpacingFt = SPACING_PRESETS[input.value];
   } else if (input.name === "pace-preset") {
     stageBlockingState.settings.maxSpeedFtPerSec = PACE_PRESETS[input.value];
   }
-  synchronizeFormationPositions();
+  if (previousStage) {
+    resizeFormationsForStageChange(previousStage);
+    ensureFormationPositions();
+  } else {
+    synchronizeFormationPositions();
+  }
   highlightedDancerIds.clear();
   highlightedIssueKind = null;
   setGeometrySettingsError("");

@@ -379,6 +379,10 @@ def validate_model_edit(
                 {"op", "dancers"},
                 {"openingAngleDeg", "tip", "perSide", "tipDancer"},
             ),
+            "double_v": (
+                {"op", "dancers"},
+                {"openingAngleDeg", "tip"},
+            ),
             "tidy": ({"op", "dancers", "shape"}, set()),
             "scale": ({"op", "dancers", "factor"}, {"about"}),
             "compact": ({"op", "dancers"}, set()),
@@ -608,6 +612,33 @@ def validate_model_edit(
                         f"Operation {index} perSide needs a tip and at least "
                         f"{per_side} dancers on each arm."
                     )
+        elif operation_name == "double_v":
+            _validate_operation_number(
+                operation.get("openingAngleDeg", 90),
+                f"Operation {index} openingAngleDeg",
+                minimum=10,
+                maximum=170,
+            )
+            if not isinstance(operation.get("tip", "downstage"), str) or operation.get(
+                "tip", "downstage"
+            ) not in {"downstage", "upstage"}:
+                raise ModelResponseError(
+                    f"Operation {index} tip must be downstage or upstage."
+                )
+            selector = operation["dancers"]
+            selected_count = (
+                len(selector)
+                if isinstance(selector, list)
+                else len(dancer_names)
+                if selector == "all"
+                else len(selected_names)
+                if selector == "selected"
+                else None
+            )
+            if selected_count is not None and selected_count < 6:
+                raise ModelResponseError(
+                    f"Operation {index} double_v needs at least six dancers."
+                )
         elif operation_name == "tidy":
             if not isinstance(operation["shape"], str) or operation["shape"] not in {
                 "v", "line", "circle", "x", "diamond", "grid"
@@ -698,18 +729,67 @@ def validate_model_edit(
 
 def _requests_wide_extent(instruction):
     normalized = instruction.lower()
-    return any(
-        phrase in normalized
-        for phrase in (
-            "spread out",
-            "spread everyone",
-            "spread the dancers",
-            "spread across",
-            "whole stage",
-            "full stage",
-            "entire stage",
-            "across the stage",
-            "use the stage",
+    return bool(
+        re.search(r"\b(?:whole|full|entire)\s+stage\b", normalized)
+        or re.search(
+            r"\b(?:across|throughout|over)\s+(?:the\s+)?(?:whole\s+)?stage\b",
+            normalized,
+        )
+        or re.search(r"\buse\s+(?:the\s+)?(?:whole\s+)?stage\b", normalized)
+        or re.search(r"\bfrom\s+wing\s+to\s+wing\b", normalized)
+    )
+
+
+def _relative_spacing_factor(instruction):
+    normalized = instruction.lower()
+    contraction_patterns = (
+        r"\b(?:less|a little less|a bit less|slightly less)\s+"
+        r"(?:spread(?:\s+out)?|spaced(?:\s+out)?|space|room|breathing room|open|wide(?:r)?)\b",
+        r"\b(?:more|much more)\s+(?:compact|crowded)\b",
+        r"\b(?:tighten|compact)\s+(?:it|this|that|the formation|the group|everyone|them)?\b",
+        r"\b(?:make|keep)\s+(?:it|this|that|the formation|the group|everyone|"
+        r"the dancers|dancers|them)?\s*"
+        r"(?:more compact|tighter|closer together)\b",
+        r"\bbring\s+(?:it|this|that|the formation|the group|everyone|them)\s+"
+        r"closer(?:\s+together)?\b",
+    )
+    if any(re.search(pattern, normalized) for pattern in contraction_patterns):
+        return 0.8
+
+    expansion_patterns = (
+        r"\b(?:spread|space|widen|expand|loosen|open)\s+"
+        r"(?:them|everyone|dancers|the dancers|the formation|the group|it|this|that)"
+        r"(?:\s+(?:out|up))?\b",
+        r"\b(?:spread|space)\s+out(?:\s+(?:a little|a bit|slightly|more|further|farther))*\b",
+        r"\bopen\s+up\s+(?:the\s+)?(?:formation|group|dancers|everyone|them|it)\b",
+        r"\b(?:more|a little more|a bit more|slightly more)\s+"
+        r"(?:spread(?:\s+out)?|space|spaced(?:\s+out)?|spacious|room|roomier|"
+        r"breathing room|open|wide(?:r)?)\b",
+        r"\b(?:less|not so)\s+(?:cramped|crowded|tight)\b",
+        r"\bincrease\s+(?:the\s+)?(?:dancer\s+)?spacing\b",
+        r"\b(?:give|add)\s+(?:everyone|them|dancers|the dancers|the formation|the group)\s+"
+        r"(?:(?:some|more|a little more|a bit more)\s+)?(?:space|room|breathing room)\b",
+        r"\b(?:farther|further)\s+apart\b",
+        r"\bloosen\s+(?:it|this|that|the formation|the group)\b",
+    )
+    return 1.25 if any(
+        re.search(pattern, normalized) for pattern in expansion_patterns
+    ) else None
+
+
+def _requests_new_formation(instruction):
+    return bool(
+        re.search(
+            r"\b(?:create|build|form|start)\s+(?:(?:a|an)\s+(?:new\s+)?|new\s+)"
+            r"(?:nested\s+)?(?:double[\s-]+)?(?:v|circle|diamond|x|grid|line)\b",
+            instruction,
+            flags=re.IGNORECASE,
+        )
+        or re.search(
+            r"\bmake\s+(?:a|an)\s+new\s+(?:nested\s+)?"
+            r"(?:double[\s-]+)?(?:v|circle|diamond|x|grid|line)\b",
+            instruction,
+            flags=re.IGNORECASE,
         )
     )
 
@@ -725,6 +805,62 @@ def deterministic_edit_for_instruction(state, instruction):
             flags=re.IGNORECASE,
         )
     ]
+
+    double_v_requested = re.search(
+        r"\bdouble[\s-]+vs?\b", instruction, flags=re.IGNORECASE
+    )
+    spacing_factor = _relative_spacing_factor(instruction)
+    if double_v_requested and spacing_factor is not None:
+        explicitly_new_double_v = re.search(
+            r"\b(?:new|create|build|form|start)\b",
+            instruction,
+            flags=re.IGNORECASE,
+        )
+        selected_names = explicit_names or [dancer["name"] for dancer in roster]
+        if explicitly_new_double_v and len(selected_names) < 6:
+            return {
+                "ops": [],
+                "explanation": "A double V needs at least six dancers.",
+            }
+        operations = []
+        if explicitly_new_double_v:
+            operations.append({"op": "double_v", "dancers": selected_names})
+        operations.append(
+            {
+                "op": "scale",
+                "dancers": "all",
+                "factor": spacing_factor,
+                "about": "stage center",
+            }
+        )
+        return {
+            "ops": operations,
+            "explanation": (
+                (
+                    "Expanded the current double V within the available stage space."
+                    if spacing_factor > 1
+                    else "Tightened the current double V within the available stage space."
+                )
+                if not explicitly_new_double_v
+                else (
+                    "Created and expanded two nested Vs within the available stage space."
+                    if spacing_factor > 1
+                    else "Created and tightened two nested Vs within the available stage space."
+                )
+            ),
+        }
+
+    if double_v_requested:
+        selected_names = explicit_names or [dancer["name"] for dancer in roster]
+        if len(selected_names) < 6:
+            return {
+                "ops": [],
+                "explanation": "A double V needs at least six dancers.",
+            }
+        return {
+            "ops": [{"op": "double_v", "dancers": selected_names}],
+            "explanation": "Arrange the dancers in two nested Vs.",
+        }
 
     grid_match = re.search(
         r"\b(\d{1,2})\s+(?:lines?|rows?)\s+of\s+(\d{1,2})\b",
@@ -792,18 +928,40 @@ def deterministic_edit_for_instruction(state, instruction):
     normalized = instruction.lower()
     if (
         re.search(r"\bfront\s+(?:row|line)\b", normalized)
-        and re.search(r"\b(?:spread|widen|farther apart|further apart|more space)\b", normalized)
+        and spacing_factor is not None
     ):
         return {
             "ops": [
                 {
                     "op": "scale",
                     "dancers": "front row",
-                    "factor": 1.25,
+                    "factor": spacing_factor,
                     "about": "centroid",
                 }
             ],
-            "explanation": "Spread the front row farther apart.",
+            "explanation": (
+                "Spread the front row farther apart."
+                if spacing_factor > 1
+                else "Bring the front row closer together."
+            ),
+        }
+    if (
+        spacing_factor is not None
+        and not _requests_wide_extent(instruction)
+        and not _requests_new_formation(instruction)
+    ):
+        return {
+            "ops": [{
+                "op": "scale",
+                "dancers": "all",
+                "factor": spacing_factor,
+                "about": "stage center",
+            }],
+            "explanation": (
+                "Expanded the current formation uniformly within the available stage space."
+                if spacing_factor > 1
+                else "Tightened the current formation uniformly within the available stage space."
+            ),
         }
     asks_even_spacing = re.search(
         r"\b(?:even(?:ly)?|equal(?:ly)?|uniform(?:ly)?|spacing|spaced|space)\b",
@@ -962,7 +1120,10 @@ def request_model_edit(payload, api_key, model=DEFAULT_MODEL, open_url=urlopen):
         "For an even roster, the arms may differ by one dancer. Use perSide=N for exactly N "
         "dancers on each arm; any extra selected dancers stay where they are. Use tipDancer "
         "when a named dancer should occupy the tip. Use tip=upstage for an inverted V or a "
-        "tip upstage/back. tidy(dancers, shape) straightens and evens an "
+        "tip upstage/back. double_v(dancers, openingAngleDeg=90, tip=downstage) makes two "
+        "distinct, nested Vs pointing the same way, with the smaller V inside the larger; "
+        "it needs at least six dancers and distributes them as evenly as possible. Use this "
+        "instead of two separate v operations for any double-V request. tidy(dancers, shape) straightens and evens an "
         "existing line, circle, x, diamond, grid, or V. scale(dancers, factor, about=centroid) "
         "scales the group as one rigid shape; about may be centroid or stage center. "
         "compact(dancers) makes the selected group tighter. rings(dancers, count=2) makes "
@@ -988,7 +1149,10 @@ def request_model_edit(payload, api_key, model=DEFAULT_MODEL, open_url=urlopen):
         "move_group_to(dancers, region), where region is stage_left, stage_right, upstage, "
         "downstage, or center. swap(a, b) swaps two exact roster names. Never invent a "
         "spacing; omit spacingFt to use the formation's current typical spacing. Use extent "
-        "wide only when the user clearly asks to spread out or use the whole stage. "
+        "wide only when the user clearly asks to spread out or use the whole stage. Do not "
+        "refuse a requested layout only because dancer spacing may fall below minimum; return "
+        "the requested operation and let the app flag it for confirmation. Stage margins and "
+        "valid positions remain hard constraints; never generate off-stage dancers. "
         "Front means audience/downstage/bottom of screen (larger y). Stage right is the "
         "performer's right facing the audience, which is the audience's LEFT. "
         "If a request cannot be expressed, return "
@@ -1005,6 +1169,9 @@ def request_model_edit(payload, api_key, model=DEFAULT_MODEL, open_url=urlopen):
         '"Make a V with five dancers on each side and a leader in front" -> '
         '{"ops":[{"op":"v","dancers":"all","perSide":5,"tip":"downstage"}],'
         '"explanation":"Make two five-dancer arms with a leader on the shared tip."}; '
+        '"make a double V" -> {"ops":[{"op":"double_v","dancers":"all",'
+        '"openingAngleDeg":90,"tip":"downstage"}],'
+        '"explanation":"Make two nested Vs pointing toward the audience."}; '
         '"clean up the V" -> {"ops":[{"op":"tidy","shape":"v","dancers":"all"}],'
         '"explanation":"Straighten and evenly space the V."}; '
         '"make a double circle" -> {"ops":[{"op":"rings","dancers":"all","count":2}],'
@@ -1216,6 +1383,81 @@ class AppHandler(SimpleHTTPRequestHandler):
             if failure is not None and not isinstance(failure, str):
                 self.send_json(400, {"error": "assertionFailure must be text or null."})
                 return
+            instruction = audit.get("instruction")
+            source = audit.get("source")
+            if instruction is not None and (
+                not isinstance(instruction, str) or len(instruction) > 2_000
+            ):
+                self.send_json(400, {"error": "Audit instruction must be valid text."})
+                return
+            if source is not None and (
+                not isinstance(source, str)
+                or source not in {"deterministic", "model", "unknown"}
+            ):
+                self.send_json(400, {"error": "Audit source is invalid."})
+                return
+            trace = audit.get("trace")
+            if trace is not None:
+                if (
+                    not isinstance(trace, dict)
+                    or set(trace)
+                    != {
+                        "instruction",
+                        "source",
+                        "beforePositionsFt",
+                        "afterPositionsFt",
+                        "validation",
+                    }
+                    or not isinstance(trace.get("instruction"), str)
+                    or len(trace["instruction"]) > 2_000
+                    or not isinstance(trace.get("source"), str)
+                    or trace.get("source") not in {"deterministic", "model", "unknown"}
+                ):
+                    self.send_json(400, {"error": "AI edit trace has an invalid shape."})
+                    return
+                for position_key in ("beforePositionsFt", "afterPositionsFt"):
+                    positions = trace.get(position_key)
+                    if not isinstance(positions, dict) or len(positions) > 30:
+                        self.send_json(400, {"error": "AI edit trace positions are invalid."})
+                        return
+                    if any(
+                        not isinstance(dancer_id, str)
+                        or not isinstance(point, dict)
+                        or set(point) != {"xFt", "yFt"}
+                        or not _finite_number(point["xFt"])
+                        or not _finite_number(point["yFt"])
+                        for dancer_id, point in positions.items()
+                    ):
+                        self.send_json(400, {"error": "AI edit trace positions are invalid."})
+                        return
+                validation = trace.get("validation")
+                if (
+                    not isinstance(validation, dict)
+                    or set(validation) != {"stageBoundsPassed", "issueCounts", "reports"}
+                    or validation.get("stageBoundsPassed") is not True
+                    or not isinstance(validation.get("issueCounts"), dict)
+                    or set(validation["issueCounts"]) != {"spacing", "sprint", "data"}
+                    or any(
+                        not isinstance(count, int)
+                        or isinstance(count, bool)
+                        or count < 0
+                        for count in validation["issueCounts"].values()
+                    )
+                    or not isinstance(validation.get("reports"), list)
+                    or len(validation["reports"]) > MAX_OPERATION_COUNT
+                    or any(
+                        not isinstance(report, str) or len(report) > 500
+                        for report in validation["reports"]
+                    )
+                ):
+                    self.send_json(400, {"error": "AI edit trace validation is invalid."})
+                    return
+            if instruction is not None or source is not None:
+                print(
+                    "[AI edit outcome] "
+                    f"{json.dumps({'instruction': instruction, 'source': source}, ensure_ascii=False)}",
+                    flush=True,
+                )
             print(f"[AI edit ops] {json.dumps(audit['ops'], ensure_ascii=False)}", flush=True)
             print(
                 "[AI edit selector resolutions] "
@@ -1225,6 +1467,12 @@ class AppHandler(SimpleHTTPRequestHandler):
             if failure:
                 print(
                     f"[AI edit assertion failure] {json.dumps(failure, ensure_ascii=False)}",
+                    flush=True,
+                )
+            if trace is not None:
+                print(
+                    "[AI edit trace] "
+                    f"{json.dumps(trace, ensure_ascii=False, sort_keys=True)}",
                     flush=True,
                 )
             self.send_json(200, {"ok": True})
@@ -1250,10 +1498,16 @@ class AppHandler(SimpleHTTPRequestHandler):
             self.send_json(400, {"error": str(error)})
             return
 
+        print(
+            "[AI edit request] "
+            f"{json.dumps({'instruction': instruction}, ensure_ascii=False)}",
+            flush=True,
+        )
         deterministic_result = deterministic_edit_for_instruction(state, instruction)
         if deterministic_result is not None:
+            deterministic_result["source"] = "deterministic"
             print(
-                f"[Deterministic edit ops] "
+                "[AI edit source=deterministic ops] "
                 f"{json.dumps(deterministic_result['ops'], ensure_ascii=False)}",
                 flush=True,
             )
@@ -1289,6 +1543,12 @@ class AppHandler(SimpleHTTPRequestHandler):
             self.send_json(400, {"error": str(error)})
             return
 
+        result["source"] = "model"
+        print(
+            "[AI edit source=model ops] "
+            f"{json.dumps(result['ops'], ensure_ascii=False)}",
+            flush=True,
+        )
         self.send_json(200, result)
 
 

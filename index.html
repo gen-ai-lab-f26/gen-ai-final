@@ -96,26 +96,36 @@
                   <div id="formation-strip" class="formation-strip" role="group" aria-label="Formations"></div>
                   <button id="add-formation" class="toolbar-button add-formation-button" type="button">+ Add formation</button>
                 </div>
-                <div class="formation-duration-controls" role="group" aria-label="Selected formation timing">
-                  <label for="formation-hold-duration">
-                    Stay (secs)
-                    <input id="formation-hold-duration" type="number" min="0.1" step="0.1" value="4" required>
-                  </label>
-                  <label for="formation-transition-duration">
-                    Transition to next (secs)
-                    <input id="formation-transition-duration" type="number" min="0" step="0.1" value="2" placeholder="LAST FORMATION" required>
-                  </label>
-                </div>
-                <div class="timeline-controls-row">
-                  <div class="playback-controls">
-                    <button id="play-pause" class="toolbar-button" type="button">Play</button>
-                    <label for="timeline-scrubber">Timeline</label>
-                    <input id="timeline-scrubber" type="range" min="0" max="4" step="0.01" value="0">
-                    <output id="timeline-time" for="timeline-scrubber">0.00 s</output>
+                <div class="timeline-panel">
+                  <div class="timeline-panel-heading">
+                    <h3>Formation Timing</h3>
                   </div>
+                  <div class="timeline-controls-row">
+                    <div class="timeline-transport-row">
+                      <div class="formation-duration-controls" role="group" aria-label="Selected formation timing">
+                        <label for="formation-hold-duration">
+                          Stay (sec)
+                          <input id="formation-hold-duration" type="number" min="0.1" step="0.1" value="4" required>
+                        </label>
+                        <label for="formation-transition-duration">
+                          Transition (sec)
+                          <input id="formation-transition-duration" type="number" min="0" step="0.1" value="2" placeholder="LAST FORMATION" required>
+                        </label>
+                      </div>
+                      <div class="timeline-playback">
+                        <span class="timeline-field-label">Playback</span>
+                        <button id="play-pause" class="toolbar-button playback-toggle" type="button">Play</button>
+                      </div>
+                    </div>
+                    <div class="timeline-progress-row">
+                      <label for="timeline-scrubber">Timeline</label>
+                      <input id="timeline-scrubber" type="range" min="0" max="4" step="0.01" value="0" aria-label="Playback progress">
+                      <output id="timeline-time" for="timeline-scrubber">0.00 s</output>
+                    </div>
+                  </div>
+                  <p id="timeline-help" class="timeline-help" aria-live="polite"></p>
+                  <p id="editor-error" class="editor-error" role="alert" hidden></p>
                 </div>
-                <p id="timeline-help" class="timeline-help" aria-live="polite"></p>
-                <p id="editor-error" class="editor-error" role="alert" hidden></p>
               </section>
             </div>
             <aside class="workspace-side" aria-label="Show controls">
@@ -156,6 +166,16 @@
                     <p id="ai-chat-status" class="ai-chat-status" role="status" aria-live="polite"></p>
                     <div id="ai-preview" class="ai-preview" hidden>
                       <p id="ai-preview-explanation" class="ai-preview-explanation"></p>
+                        <div
+                          id="spacing-override-warning"
+                          class="spacing-override-warning"
+                          role="alert"
+                          hidden
+                        >
+                          <strong>Spacing warning</strong>
+                          <p id="spacing-override-message"></p>
+                          <ul id="spacing-override-issues"></ul>
+                        </div>
                       <p class="ai-preview-help">Ghost dots show the proposed edit. Nothing changes until you accept.</p>
                       <div class="ai-preview-actions">
                         <button id="ai-accept" class="toolbar-button" type="button">Accept</button>

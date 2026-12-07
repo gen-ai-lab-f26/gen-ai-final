@@ -473,3 +473,122 @@ The test started with 16 dancers randomly and semi-evenly scattered on screen. T
 - **Security:** the real `.env` remains ignored and untracked. The public server no longer serves `.env`, source, reports, or other repository files. Render secrets are referenced with `sync: false`; no secret values were added.
 - **Checks:** `python3 -m unittest -v` passed **48/48**; the targeted Render access/binding tests passed; `python3 -m py_compile server.py test_server.py` and `git diff --check` passed; `render.yaml` parsed successfully. Render deployment was not started.
 - **Data/plan:** user formations remain in each browser's localStorage; recommend the Free web service for initial testers, with its documented 15-minute idle sleep and roughly one-minute wake-up caveat.
+
+## Small-stage V generation regression
+
+- **Run:** 2026-12-06T19:49:33-0500.
+- **Live reproduction:** one OpenRouter request for “make a V formation,” 14 dancers on the 24 x 18 ft Small stage, returned a `v` op for all dancers with a downstage tip. The generator split the roster into arms of 6 and 7 plus the shared tip. At Normal 3 ft spacing and 2 ft margins, the 20 x 14 ft usable area cannot contain this straight V without violating minimum spacing.
+- **Root cause/fix:** V generation inherited wider gaps from the starting layout, rounded step axes separately, then rejected the fit. Selecting the Small stage now defaults to the existing Tight 2 ft spacing; V generation retries at the configured minimum when larger inherited spacing will not fit. It does not reduce a chosen minimum or cross stage margins.
+- **Results:** targeted geometry regressions **6/6**; full unit/browser suite **51/51**; offline evaluation **36/36**. Small-stage 14-dancer circle and 2 x 7 grid also passed. Small-stage 14 at 3 ft is correctly infeasible; standard-stage 14 and large-stage 16 V cases passed at 3 ft.
+- **Usage:** the diagnostic model request reported provider cost `0.00033225` (raw provider units), 2,567 prompt tokens, 40 completion tokens. No key or headers were recorded.
+- **Message discrepancy:** the exact reported wording (“The dancers cannot be spaced evenly within the stage margin.”) is emitted by a separate generic shape-fitting helper; the captured AI `v` operation instead failed with “The V cannot fit inside the stage while preserving minimum spacing.” No generic shape-fit behavior was changed.
+- **Detailed report:** `evals/results/20261206T1949330500_v_small_stage.md`
+
+## Compact music timeline controls
+
+- **Run:** 2026-12-06T20:15:09-0500.
+- **Changes:** placed Stay and Transition inputs side by side with a compact Play/Pause button; moved the thin progress slider and numeric time readout into a second compact row. Preserved the existing playback and timing logic in `app.js`.
+- **Responsive behavior:** restored the intended single-column workspace breakpoint and constrained the formation-tools grid so the compact controls remain within a phone-width viewport.
+- **Browser check:** verified timing fields and Play/Pause alignment, slider thickness, time readout placement, progress advancing while playing, Pause/Play labels, and no horizontal overflow at 390px.
+- **Results:** `python3 -m unittest -v` passed **51/51**; `git diff --check` passed. No live AI requests were made.
+
+## Timeline reference-style refinement
+
+- **Run:** 2026-12-06T20:20:06-0500.
+- **Changes:** styled the timing controls as a compact, theme-aware panel with wider Stay/Transition fields, a labeled Playback button, and a labeled progress row. Kept the panel capped in width and stacked controls responsively on narrow screens.
+- **Browser check:** verified both duration fields exceed 100px at desktop and mobile widths, dark-theme navy/cyan colors, timeline readout alignment, playback progress and Pause/Play, and no horizontal overflow at 390px.
+- **Results:** `python3 -m unittest -v` passed **51/51**; `git diff --check` passed.
+
+## Timeline card alignment
+
+- **Run:** 2026-12-06T20:23:05-0500.
+- **Changes:** removed the “Compact layout” badge and expanded the timing card to the full formation-tools row width.
+- **Browser check:** confirmed the card's right edge aligns with the Add formation button at 1280px and 390px.
+- **Results:** `python3 -m unittest -v` passed **51/51**; `git diff --check` passed.
+
+## AI spacing-warning override
+
+- **Run:** 2026-12-06T20:35:00-0500.
+- **Root cause:** spacing violations were available in AI preview checks, but Accept committed the preview immediately without asking for confirmation. In addition, strict spacing-fit failures could prevent an AI-generated layout from reaching the preview.
+- **Changes:** AI proposal generation can now tolerate minimum-spacing violations while preserving stage margins, valid coordinates, and impossible-operation checks. Accept opens an Apply Anyway/Cancel dialog when spacing violations exist; Apply Anyway commits the exact preview, Cancel preserves the original formation, and existing geometry flags remain available after application. Model guidance and the offline runner were updated for this flow. V placement now prefers a fit that meets minimum spacing before falling back to an override.
+- **Regression coverage:** normal accept, cancel, exact override application, issue flags, Undo, stage-boundary protection, impossible stage layouts, and tight V/circle/ring generation.
+- **Results:** targeted `test_ai_edit_regressions` passed **11/11**; full `python3 -m unittest -v` passed **56/56**; offline evaluation passed **36/36**. `git diff --check` passed. No live AI requests, deployment, commit, or push.
+- **Offline report:** `evals/results/20261206T2034270500.md`
+
+## Inline AI spacing confirmation
+
+- **Run:** 2026-12-06T20:46:23-0500.
+- **Changes:** moved the spacing warning and violation list into the AI Helper preview instead of a modal. Accept now changes to Apply Anyway and Reject changes to Cancel while confirming; Cancel returns to the preview, and Reject still discards it. Removed the “Preview ready…” status text.
+- **Results:** targeted `test_ai_edit_regressions` passed **11/11**; full `python3 -m unittest -v` passed **56/56**; offline evaluation passed **36/36**. No live AI requests, deployment, commit, or push.
+- **Offline report:** `evals/results/20261206T2046230500.md`
+
+## Simplified spacing warning
+
+- **Run:** 2026-12-06T20:49:00-0500.
+- **Changes:** removed the explanatory sentence and per-dancer violation list from the inline warning; it now shows only the count of affected dancer pairs and the minimum spacing.
+- **Results:** targeted `test_ai_edit_regressions` passed **11/11**; `git diff --check` passed.
+
+## Formation preservation when resizing stage
+
+- **Run:** 2026-12-06T21:08:20-0500.
+- **Root cause/fix:** stage dimensions changed while positions remained normalized, after which each dancer was clamped and snapped independently. Stage changes now scale every formation uniformly about stage center, fit the resulting group to the available stage area, and avoid individual snapping.
+- **Results:** stage-size regression passed across small, large, and standard presets for multiple formations; full `python3 -m unittest -v` passed **57/57**; offline evaluation passed **36/36**. `git diff --check` passed.
+- **Offline report:** `evals/results/20261206T2056370500.md`
+
+## Double V generation
+
+- **Run:** 2026-12-06T21:24:55-0500.
+- **Root cause:** only a single-`v` operation existed. The model sometimes returned one V for “double V” or two independent V operations without shared layout constraints.
+- **Changes:** added deterministic “double V” intent routing and a validated `double_v` operation. Geometry divides dancers into two balanced groups, generates aligned same-direction Vs with the inner V nested inside the outer, centers the composition, and fits the complete shape within stage margins. Minimum-spacing violations still flow through the existing warning/override checks.
+- **Regression coverage:** counts of 6, 11, and 16 on small, standard, and large stages; verifies distinct nested arms, equal arm gaps, shared alignment, centering, and stage margins. Also verifies the spacing override warning and the six-dancer minimum.
+- **Results:** full `python3 -m unittest -v` passed **60/60**; offline evaluation passed **36/36**; server compile and `git diff --check` passed. No live AI requests, deployment, commit, or push.
+- **Offline report:** `evals/results/20261206T2122340500.md`
+
+## Double V geometry refinement
+
+- **Run:** 2026-12-06T21:37:49-0500.
+- **Root cause/fix:** the first generator split dancers into two groups and inherited spacing from their previous positions, so dancer assignment and existing layout influenced the nested geometry. It now builds four balanced arm slot sequences first, uses symmetric arm counts where the roster allows, enforces one centerline and a consistent inner/outer arm gap, centers the complete slot set, and assigns all selected dancers only after fitting the geometry.
+- **Regression coverage:** 14 dancers on the 24 x 18 ft Small stage, plus 6, 11, 12, and 16 dancer cases. Tests verify arm symmetry and equal spacing, nesting, consistent inner/outer separation, complete roster placement, stage margins, and centering. Existing spacing-warning override is also exercised.
+- **Results:** targeted double-V/server regressions passed; full `python3 -m unittest -v` passed **60/60**; offline evaluation passed **36/36**; `git diff --check` passed. No live AI requests, deployment, commit, or push.
+- **Offline report:** `evals/results/20261206T2136590500.md`
+
+## Preserving double-V expansion
+
+- **Run:** 2026-12-06.
+- **Root cause/fix:** “spread out” requests for an existing double V could fall through to generic layout handling, replacing the formation. Deterministic intent routing now scales the entire existing double V about stage center; creating and spreading a new double V generates its nested geometry first, then scales it. Scaling remains uniform, so dancer relationships and arm geometry are preserved. When stage margins cap the requested expansion, the operation returns a user-visible warning and applies the maximum feasible scale.
+- **Regression coverage:** 14 dancers on the 24 x 18 ft Small stage, plus 16 dancers on a large stage and 6 dancers on a standard stage. Tests verify proportional expansion, common stage-center pivot, preserved positions along the arms, stage margins, and warning behavior when the requested factor is capped.
+- **Results:** targeted expansion regression passed; full `python3 -m unittest -v` passed **61/61**; offline evaluation passed **36/36**; server/test compilation and `git diff --check` passed. No live AI requests, deployment, commit, or push.
+- **Offline report:** `evals/results/20261206T2142350500.md`
+
+## Double-V spacing follow-up routing
+
+- **Run:** 2026-12-06T21:48:28-0500.
+- **Root cause:** the prior routing recognized an existing double V only when “the/current/this” appeared before the shape name. Other double-V spacing follow-ups could be routed as a new layout, while generic current-formation spacing follow-ups fell through to the model. The direct geometry regression only scaled an already-generated V, so it missed response routing. `scaleGroup` transforms current positions uniformly in stage feet, and the app applies the normalized result; the failure was selecting regeneration or model-selected layout instead of that transform.
+- **Changes:** double-V expansion now scales current positions unless the user explicitly asks for a new double V. Relative follow-ups such as “make this formation a little more spread out” also resolve deterministically to a uniform scale about stage center. Existing margin caps and their preview warning remain in force.
+- **Regression coverage:** checks server routing for nested/existing wording, generic follow-up wording, and explicit new-V creation; applies the server-selected operation to a generated 14-dancer double V on the Small stage and verifies proportional positions, centering, margins, and cap warnings.
+- **Results:** targeted server and browser regressions passed; full `python3 -m unittest -v` passed **62/62**; offline evaluation passed **36/36**; compilation passed. No live AI requests, deployment, commit, or push.
+- **Offline report:** `evals/results/20261206T2148280500.md`
+
+## Tracing double-V spacing behavior
+
+- **Run:** 2026-12-06T22:17:00-0500.
+- **Root cause:** local HTTP/browser tracing showed that “make the existing double V more spread out” selects one deterministic `scale` operation; `geometry.js` scales the current positions and `app.js` applies that state snapshot without a later operation. On the reproduced 14-dancer Small-stage formation, the generated double V was already at its 2 ft margins, so the scale was capped at factor 1 and correctly produced “No changes made.” Separately, “make it more spread out” was incorrectly classified as a whole-stage request because `_requests_wide_extent()` matched the generic words “spread out”; this sent the request to OpenRouter, where a valid later layout operation could replace a scale. Model-supplied raw coordinates are rejected.
+- **Changes:** whole-stage intent now requires explicit stage-wide language, so relative spread follow-ups use a deterministic uniform scale of the current formation. Edit responses identify deterministic vs. model routing; successful and no-op previews log the instruction, operation list, before/after positions in feet, stage-boundary result, geometry issue counts, and adjustment reports. No API keys or headers are logged.
+- **Regression coverage:** verified actual `/api/edit` routing, generic-vs-whole-stage intent, preview trace-to-applied positions on a large stage, and trace/warning when a Small-stage expansion is margin-capped.
+- **Results:** full `python3 -m unittest -v` passed **64/64**; offline evaluation passed **36/36**; compilation and `git diff --check` passed. No live AI requests, deployment, commit, or push.
+- **Offline report:** `evals/results/20261206T2217000500.md`
+
+## Vague relative-spacing requests
+
+- **Run:** 2026-12-06T22:21:38-0500.
+- **Changes:** expanded deterministic relative-spacing recognition for “make this formation more spread out,” “space them out,” “give everyone more room,” “widen it,” “less cramped,” “more spread out,” “open up the formation,” and similar phrasing. These follow-ups uniformly scale the current formation; explicit whole-stage and new-formation requests retain their separate paths.
+- **Regression coverage:** direct routing and `/api/edit` checks cover the paraphrases, while explicit whole-stage and new-V requests are verified not to be misclassified.
+- **Results:** full `python3 -m unittest -v` passed **64/64**; offline evaluation passed **36/36**; compilation and `git diff --check` passed. No live AI requests, deployment, commit, or push.
+- **Offline report:** `evals/results/20261206T2221380500.md`
+
+## Spacing direction and warning scope — 2026-12-06
+
+- **Changes:** relative spacing requests now route deterministically in both directions: expansion scales by 1.25, contraction by 0.8. The AI preview confirmation now considers only active, non-dismissed spacing issues for the formation being previewed, matching the geometry issue panel.
+- **Regression coverage:** contraction paraphrases, front-row contraction, dismissed preview issues, and spacing issues in other formations.
+- **Results:** `python3 -m unittest -v` passed **66/66**; `python3 evals/run_eval.py --offline` passed **36/36**; Python compilation and `git diff --check` passed. No live AI requests, deployment, commit, or push.
+- **Offline report:** `evals/results/20261206T2228500500.md`

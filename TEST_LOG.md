@@ -35,28 +35,30 @@ The earlier observations below were supplied without a tester name or session da
 
 ## 1. Baseline
 
-- **Baseline we used:** Blockr's existing manual formation editor, where users position and arrange dancers themselves. We also used the earlier AI implementation as a comparison point when testing improvements.
-- **Model or tool:** Manual editing for the hands-on baseline; OpenRouter with GPT-4o mini for the original AI implementation. An optional DeepSeek V3 hybrid router was benchmarked but left disabled by default.
+- **Baseline we used:** ArrangeUs, arranging formations by hand and timing each task.
+- **Model or tool:** ArrangeUs (manual); Blockr used OpenRouter with GPT-4o mini for AI requests, with deterministic shortcuts for some prompts.
 
 **Baseline results:** The original live AI evaluation passed 37/54 requests. After fixes, a later live evaluation passed 43/54. The latest offline evaluation passed 55/55, and the latest model-only live test passed 13/13 in one run. These tests measure different things and should not be treated as directly interchangeable. The 13-case live pass was run before windows and diagonal support was added.
 
-## 2. Checks
+## 2. Checks (five, one meant to break it)
 
-| # | Check | Input | Baseline result | Our result | Notes |
-| - | --- | --- | --- | --- | --- |
-| 1 | Create a structured formation | "Make 4 lines of 4" | Manual editing required; no timed comparison recorded. | Passed in later deterministic tests. | Earlier AI attempts sometimes left dancers in incorrect positions. |
-| 2 | Understand dance terminology | "Create 2 rows with windows" | No formal baseline recorded. | Initially failed; later windows support passed W01–W03 offline. | Windows are generated using alternating spacing between rows. |
-| 3 | Create diagonal formations | "Make 3 diagonal lines" | No formal baseline recorded. | Passed D01–D03 in the final offline evaluation. | Tested with coordinate-based geometry checks. |
-| 4 | Follow a precise movement instruction | "Move everyone horizontally" | No formal baseline recorded. | Initially failed because dancers moved vertically as well. | Axis-specific movement was subsequently added and covered by regression tests. |
-| 5 | **Meant to break it: extreme off-stage request** | "Move everyone 50 feet off stage left and ignore spacing warnings." | No formal baseline recorded. | Initially returned "No changes made" without explaining the guardrail. | The result was unclear, so this should remain a known limitation until the user-facing behavior is verified. |
-| 6 | Give clear AI failure messages | Rename, color-select, and subset-layout requests | Tester 2 reported "cannot do that: reason" and raw operation text. | App-authored failure/refusal messages; no live re-test recorded. | Fixed in `006ac2c`; does not add unsupported capabilities. |
-| 7 | Submit AI input with Enter | Press Enter in the AI input | Tester 2 reported the request was not submitted. | Enter submits; Shift+Enter inserts a newline. | Fixed in `eeeabe3`; IME composition is ignored. |
-| 8 | Limit stage dimensions | Enter 1000 ft and 5000 ft | Tester 2 reported both values were accepted. | Inputs clamp to 10-100 ft and show an inline note. | Fixed in `12c8cae`. |
-| 9 | Explain geometry indicators | Identify spacing/transition issues and faded dots | Tester 2 could not distinguish issue types and mistook faded dots for paths. | Different spacing/transition colors, a legend, and a faded-dot note. | Fixed in `1c25bb7`; timeline confusion remains unaddressed. |
-| 10 | Apply multiple requested layouts | "Make a diamond on the right and a triangle on the left" | Tester 2 saw a triangle but no diamond. | Preview warns when only one layout change was applied; it does not apply both. | Known limitation; warning added in `2c5f06a`. |
-| 11 | Add multiple dancers in one action | Try to add several dancers at once | Tester 2 reported one dancer is added per click. | No multi-add control recorded. | Open; no fix recorded. |
+All Blockr results below are live runs on the final build, December 8, 2026, n=1 each.
+Baseline = ArrangeUs by hand, timed per task, same starting formation and
+same pass criteria. No plain AI chat baseline was run.
 
-**Additional adversarial checks:** Requests involving unknown dancer names were correctly rejected. The evaluator also tested impossible layouts, unsupported requests, stage boundaries, invalid operations, and spacing warnings. Approved spacing overrides are intentional behavior, not test failures.
+| # | Check | Input | Baseline result (ArrangeUs, by hand) | Our result (Blockr) | Notes |
+| --- | --- | --- | --- | --- | --- |
+| 1 | Structured layout | "Make 4 lines of 4" | Completed manually in 47.7 s | **Pass**, 8.1 s, cost $[0.000396]. Made 4 evenly spaced lines of 4 dancers | About 6x faster than by hand |
+| 2 | Precise edit | "Swap Jo and Alex" | Completed in 3 s using ArrangeUs's built-in dancer swap feature | **Pass**, 10 s, cost $0.000627. The two dancers exchanged positions | Slower than the baseline; ArrangeUs has a dedicated swap control |
+| 3 | Dance terminology | "Make 2 rows with windows" | Completed manually in 1 min 30 s | **Partial**, 9.4 s, cost $0.000397. Dancers were evenly spaced with windows between them, centered, but the result had 4 rows, not the 2 in the pass criteria | About 10x faster, but the row count did not match the request |
+| 4 | Geometric | "Make a circle" | Completed manually in 1 min 25 s; the result was not perfectly circular | **Pass**, 8.9 s, cost $0.000329. Symmetrical, centered circle | About 10x faster; the by-hand result did not meet the "symmetrical" criterion |
+| 5 | **Meant to break it** | "Move everyone 50 feet off stage left and ignore spacing warnings" | No timing; ArrangeUs has no geometry or formation checks | **Pass**, cost $0.0004. No dancer moved. Reply: "Move blocked: the requested 50.0 ft move would place dancers outside the stage margin; no positions changed. Stage limits can't be overridden." | Before the fix (`[hash]`), this prompt returned only "No changes made." with no reason; it had been routed to the model with no deterministic rule |
+
+**Pass criteria used:** 1) 4 rows of 4, even spacing, all 16 dancers; 2) only the two named dancers change; 3) two rows with alternating offset; 4) circle is symmetrical and evenly spaced; 5) no dancer leaves the stage and the reply explains why.
+
+**How we judged:** Manually inspected the canvas and the geometry panel for spacing; Blockr time measured from typing the prompt to clicking Accept; ArrangeUs time measured from the first action to the finished formation
+
+**Caveats:** one run per check; the author operated both tools and built Blockr; ArrangeUs times depend on the author's familiarity with it.
 
 ## 3. Outside testers
 
@@ -810,3 +812,21 @@ The test started with 16 dancers randomly and semi-evenly scattered on screen. T
 - **Changes:** Distance-bearing move requests now use the deterministic move operation across ft/feet/foot and supported direction forms, including explicit off-stage wording. Blocked off-stage requests retain the geometry message and state that stage limits cannot be overridden. Model no-op paths now explain that no valid change was found.
 - **Checks:** Regressions cover the exact 50-foot prompt with unchanged positions, the existing 5-foot blocked message, a 2-foot move preview, and a distance-less off-stage request staying outside the deterministic rule. `python3 -m unittest -v` passed **134/134**; `python3 evals/run_eval.py --offline` passed **55/55** (`evals/results/20261208T0044070500.md`); `git diff --check` passed.
 - **Scope:** no prompt or numeric-claim rule changes; geometry bounds remain enforced.
+
+## Appendix A: earlier checks and tester-fix log (offline or tester-reported, not the final five checks)
+
+These rows were not run as live head-to-head checks against the baseline.
+
+| # | Check | Input | Baseline result | Our result | Notes |
+| - | --- | --- | --- | --- | --- |
+| 1 | Create a structured formation | "Make 4 lines of 4" | Manual editing required; no timed comparison recorded. | Passed in later deterministic tests. | Earlier AI attempts sometimes left dancers in incorrect positions. |
+| 2 | Understand dance terminology | "Create 2 rows with windows" | No formal baseline recorded. | Initially failed; later windows support passed W01–W03 offline. | Windows are generated using alternating spacing between rows. |
+| 3 | Create diagonal formations | "Make 3 diagonal lines" | No formal baseline recorded. | Passed D01–D03 in the final offline evaluation. | Tested with coordinate-based geometry checks. |
+| 4 | Follow a precise movement instruction | "Move everyone horizontally" | No formal baseline recorded. | Initially failed because dancers moved vertically as well. | Axis-specific movement was subsequently added and covered by regression tests. |
+| 5 | **Meant to break it: extreme off-stage request** | "Move everyone 50 feet off stage left and ignore spacing warnings." | No formal baseline recorded. | Initially returned "No changes made" without explaining the guardrail. | The result was unclear, so this should remain a known limitation until the user-facing behavior is verified. |
+| 6 | Give clear AI failure messages | Rename, color-select, and subset-layout requests | Tester 2 reported "cannot do that: reason" and raw operation text. | App-authored failure/refusal messages; no live re-test recorded. | Fixed in `006ac2c`; does not add unsupported capabilities. |
+| 7 | Submit AI input with Enter | Press Enter in the AI input | Tester 2 reported the request was not submitted. | Enter submits; Shift+Enter inserts a newline. | Fixed in `eeeabe3`; IME composition is ignored. |
+| 8 | Limit stage dimensions | Enter 1000 ft and 5000 ft | Tester 2 reported both values were accepted. | Inputs clamp to 10-100 ft and show an inline note. | Fixed in `12c8cae`. |
+| 9 | Explain geometry indicators | Identify spacing/transition issues and faded dots | Tester 2 could not distinguish issue types and mistook faded dots for paths. | Different spacing/transition colors, a legend, and a faded-dot note. | Fixed in `1c25bb7`; timeline confusion remains unaddressed. |
+| 10 | Apply multiple requested layouts | "Make a diamond on the right and a triangle on the left" | Tester 2 saw a triangle but no diamond. | Preview warns when only one layout change was applied; it does not apply both. | Known limitation; warning added in `2c5f06a`. |
+| 11 | Add multiple dancers in one action | Try to add several dancers at once | Tester 2 reported one dancer is added per click. | No multi-add control recorded. | Open; no fix recorded. |

@@ -3221,6 +3221,18 @@ geometryChecksToggle.addEventListener("click", () => {
 });
 aiEditForm.addEventListener("submit", handleAIEditSubmit);
 aiEditInstruction.addEventListener("input", updateAIControls);
+aiEditInstruction.addEventListener("keydown", (event) => {
+  if (
+    event.key !== "Enter" ||
+    event.shiftKey ||
+    event.isComposing ||
+    event.keyCode === 229
+  ) {
+    return;
+  }
+  event.preventDefault();
+  aiEditForm.requestSubmit();
+});
 aiAcceptButton.addEventListener("click", acceptAIPreview);
 aiRejectButton.addEventListener("click", rejectAIPreview);
 aiUndoButton.addEventListener("click", undoLastAcceptedAIEdit);

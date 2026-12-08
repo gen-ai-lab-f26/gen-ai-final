@@ -373,6 +373,40 @@ class AIEditRegressionTests(unittest.TestCase):
             self.page.locator("#ai-preview-explanation").inner_text(),
         )
 
+    def test_enter_submits_but_shift_enter_and_ime_composition_do_not(self):
+        result = self.page.evaluate(
+            """() => {
+              const input = document.querySelector("#ai-edit-instruction");
+              const form = document.querySelector("#ai-edit-form");
+              let submissions = 0;
+              form.requestSubmit = () => { submissions += 1; };
+              const sendEnter = (options = {}) => {
+                const event = new KeyboardEvent("keydown", {
+                  key: "Enter",
+                  bubbles: true,
+                  cancelable: true,
+                  ...options,
+                });
+                input.dispatchEvent(event);
+                return event.defaultPrevented;
+              };
+              return {
+                submissionsBefore: submissions,
+                enterPrevented: sendEnter(),
+                shiftPrevented: sendEnter({shiftKey: true}),
+                composingPrevented: sendEnter({isComposing: true}),
+                imeKeyPrevented: sendEnter({keyCode: 229}),
+                submissions,
+              };
+            }"""
+        )
+        self.assertEqual(result["submissionsBefore"], 0)
+        self.assertEqual(result["submissions"], 1)
+        self.assertTrue(result["enterPrevented"])
+        self.assertFalse(result["shiftPrevented"])
+        self.assertFalse(result["composingPrevented"])
+        self.assertFalse(result["imeKeyPrevented"])
+
     def test_windows_layout_has_half_spacing_offsets_and_stage_centered_coordinates(self):
         scenarios = (
             (17, {"widthFt": 40, "depthFt": 30}, (2, 3, 4)),

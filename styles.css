@@ -1425,6 +1425,11 @@ h2 {
   color: var(--color-control-disabled);
 }
 
+.ai-input-hint {
+  color: var(--color-label-text);
+  font-size: var(--type-0-78rem);
+}
+
 .ai-chat-status,
 .ai-preview-explanation,
 .ai-preview-help {

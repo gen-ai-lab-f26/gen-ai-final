@@ -3,7 +3,6 @@ const DEFAULT_TRANSITION_SEC = 2;
 const DEFAULT_MAX_SPEED_FT_PER_SEC = 6;
 const DEFAULT_PERFORMANCE_NAME = "Untitled performance";
 const AI_FORMAT_ERROR = "The AI's reply wasn't in the expected format, try rephrasing";
-const AI_ASSERTION_ERROR = "I couldn't build that cleanly, try rephrasing";
 const STAGE_PRESETS = {
   small: { widthFt: 24, depthFt: 18 },
   standard: { widthFt: 40, depthFt: 30 },
@@ -997,6 +996,18 @@ function setAIStatus(message, isError = false) {
   aiChatStatus.classList.toggle("has-error", isError);
 }
 
+function aiRequestFailureMessage(instruction) {
+  const requestText = (
+    instruction.trim().replace(/\s+/g, " ").slice(0, 60).replace(/[ .!?]+$/, "") ||
+    "this request"
+  );
+  return (
+    `I can't do that yet: ${requestText}. I can: arrange layouts (grid, rows, columns, circle, ` +
+    "V, X, diamond, triangle), swap dancers, move groups, rotate rings, add/remove dancers, " +
+    "add formations, set colors. Try rephrasing, or do this one by hand."
+  );
+}
+
 function validateAIEditResponse(response) {
   const allowedResponseKeys = ["ops", "explanation", "message", "usage", "source", "routing"];
   const hasExplanation = isRecord(response) &&
@@ -1014,6 +1025,9 @@ function validateAIEditResponse(response) {
   }
   const userMessage = hasMessage ? response.message : response.explanation;
   if (typeof userMessage !== "string") {
+    throw new Error(AI_FORMAT_ERROR);
+  }
+  if (hasMessage && (response.ops.length > 0 || response.source !== "deterministic")) {
     throw new Error(AI_FORMAT_ERROR);
   }
   if ("source" in response && !["deterministic", "model"].includes(response.source)) {
@@ -1252,7 +1266,11 @@ async function handleAIEditSubmit(event) {
       await reportAIAudit(audit);
       resetAIPreview();
       refreshFormationIssueBadges();
-      setAIStatus(proposal.explanation);
+      setAIStatus(
+        proposal.source === "deterministic"
+          ? proposal.explanation
+          : aiRequestFailureMessage(instruction),
+      );
       return;
     }
 
@@ -1387,14 +1405,7 @@ async function handleAIEditSubmit(event) {
     refreshFormationIssueBadges();
     renderGeometryIssues();
     renderStage();
-    setAIStatus(
-      error?.name === "EditAssertionError"
-        ? AI_ASSERTION_ERROR
-        : error instanceof Error
-          ? error.message
-          : "Could not get an AI suggestion.",
-      true,
-    );
+    setAIStatus(aiRequestFailureMessage(instruction), true);
   } finally {
     isAIRequestPending = false;
     updateFormationControls();

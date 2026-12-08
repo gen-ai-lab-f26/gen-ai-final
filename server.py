@@ -1095,6 +1095,66 @@ def _parse_count_token(token):
     return int(normalized) if normalized.isdigit() else _NUMBER_WORDS.get(normalized)
 
 
+def ai_request_failure_message(instruction):
+    request_text = " ".join(instruction.split())[:60].rstrip(" .!?")
+    if not request_text:
+        request_text = "this request"
+    return (
+        f"I can't do that yet: {request_text}. I can: arrange layouts (grid, rows, columns, "
+        "circle, V, X, diamond, triangle), swap dancers, move groups, rotate rings, "
+        "add/remove dancers, add formations, set colors. Try rephrasing, or do this one by hand."
+    )
+
+
+def known_unsupported_request_message(instruction, state):
+    text = instruction.casefold()
+    if re.search(
+        r"\brename\b|\brenaming\b|\b(?:change|edit|update|set)\s+"
+        r"(?:the\s+)?(?:dancer(?:s)?\s+)?name\b|\bname\s+(?:the\s+)?dancers?\b",
+        text,
+    ):
+        return "I can't rename dancers yet. Change a dancer's name in Dancer Controls."
+    if re.search(r"\b(?:song|music|audio)\b", text):
+        return "I can't work with songs, music, or audio yet. Add music separately from Blockr."
+    colors = "|".join(re.escape(color) for color in sorted(ALLOWED_COLOR_IDS | {"gray"}))
+    if re.search(
+        rf"\b(?:(?:all|every)\s+(?:of\s+)?(?:the\s+)?|the\s+)?"
+        rf"(?:{colors})\s+dancers?\b",
+        text,
+    ):
+        return "I can't select dancers by color yet. Select the dancers on stage, then retry."
+    add_match = re.search(
+        rf"\badd\s+({_COUNT_TOKEN})\s+(?:new\s+)?dancers?\b",
+        text,
+    )
+    if add_match:
+        count = _parse_count_token(add_match.group(1))
+        if count is not None and len(state["dancers"]) + count > 30:
+            return (
+                "I can't add that many dancers yet. Remove dancers or add fewer so the "
+                "roster stays within its limit."
+            )
+    return None
+
+
+def _reject_unusable_model_reply(raw_reply):
+    normalized = raw_reply.strip().casefold()
+    if not normalized or normalized == "reason" or "operation" in normalized:
+        raise ModelResponseError("The model reply did not contain a usable operation plan.")
+
+
+def _reject_model_refusal(parsed, result):
+    user_text = parsed.get("message", parsed.get("explanation", ""))
+    if (
+        not result["ops"]
+        or "message" in parsed
+        or re.search(r"\b(?:cannot|can't|unable|unsupported|not supported|couldn't)\b", user_text, re.I)
+        or "operation" in user_text.casefold()
+        or user_text.strip().casefold() == "reason"
+    ):
+        raise ModelResponseError("The model declined or did not return a usable operation plan.")
+
+
 def _relative_spacing_factor(instruction):
     normalized = instruction.lower()
     contraction_patterns = (
@@ -1692,7 +1752,7 @@ def request_model_edit(
     system_message = (
         "You choose structured operations for a deterministic choreography editor. Return "
         'ONLY JSON shaped {"ops":[{"op":"..."}],"explanation":"..."} or '
-        '{"ops":[],"message":"..."}. Never return '
+        '{"ops":[]}. Never return '
         "coordinates, positions, or numeric dancer locations. Every position is computed by "
         "the app. Each position operation must contain a dancers selector: one of "
         '"all", "selected", "front row", "back row", "left half", "right half", '
@@ -1822,8 +1882,8 @@ def request_model_edit(
         "Front means audience/downstage/bottom of screen (larger y). Stage right is the "
         "performer's right facing the audience, which is the audience's LEFT. "
         "Do not silently ignore requested parts. If any requested part cannot be expressed "
-        "by the available operations, return "
-        '{"ops":[],"message":"I cannot do that yet: reason."}. Examples: '
+        "by the available operations, return {\"ops\":[]} and do not write a refusal or "
+        "user-facing message; the app will provide it. Examples: "
         '"Create 2 rows with windows" -> {"ops":[{"op":"layout","kind":"windows",'
         '"dancers":"all","rows":2,"anchor":"center"}],'
         '"explanation":"Arrange staggered rows so dancers line up with the gaps."}; '
@@ -1937,6 +1997,7 @@ def request_model_edit(
             _accumulate_usage(total_usage, usage)
         parsed = _UNPARSED
         try:
+            _reject_unusable_model_reply(raw_reply)
             parsed = parse_model_reply(raw_reply)
             returned_ops = parsed.get("ops") if isinstance(parsed, dict) else None
             print(
@@ -1951,6 +2012,7 @@ def request_model_edit(
                 instruction,
                 selected_names,
             )
+            _reject_model_refusal(parsed, result)
         except ModelResponseError as error:
             if parsed is _UNPARSED:
                 print(
@@ -1975,8 +2037,8 @@ def request_model_edit(
                     )
                 else:
                     correction += (
-                        ' Keep "ops" empty and rewrite "message" without digits or '
-                        "number words, naming the unsupported request."
+                        ' Keep "ops" empty. Do not write a refusal or user-facing message; '
+                        "the app will provide it."
                     )
             messages = [
                 *messages,
@@ -2399,6 +2461,18 @@ class AppHandler(SimpleHTTPRequestHandler):
             self.send_json(400, {"error": str(error)})
             return
 
+        specific_message = known_unsupported_request_message(instruction, state)
+        if specific_message:
+            self.send_json(
+                200,
+                {
+                    "ops": [],
+                    "message": specific_message,
+                    "source": "deterministic",
+                },
+            )
+            return
+
         edit_started_at = time.perf_counter()
         deterministic_result = (
             deterministic_edit_for_instruction(
@@ -2459,7 +2533,7 @@ class AppHandler(SimpleHTTPRequestHandler):
                 revision_feedback=revision_feedback,
             )
         except ModelResponseError as error:
-            body = {"ops": [], "message": str(error)}
+            body = {"ops": [], "message": ai_request_failure_message(instruction)}
             if error.usage:
                 body["usage"] = error.usage
             if error.routing:
@@ -2468,7 +2542,7 @@ class AppHandler(SimpleHTTPRequestHandler):
             self.send_json(502, body)
             return
         except ModelServiceError as error:
-            body = {"ops": [], "message": str(error)}
+            body = {"ops": [], "message": ai_request_failure_message(instruction)}
             if error.usage:
                 body["usage"] = error.usage
             if error.routing:

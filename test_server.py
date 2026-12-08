@@ -17,8 +17,10 @@ from server import (
     EditRequestError,
     ModelResponseError,
     ModelServiceError,
+    ai_request_failure_message,
     classify_ai_request,
     deterministic_edit_for_instruction,
+    known_unsupported_request_message,
     parse_model_reply,
     request_model_edit,
     request_routed_model_edit,
@@ -1180,6 +1182,43 @@ class EditApiTests(unittest.TestCase):
         with self.assertRaisesRegex(ModelResponseError, "invalid JSON"):
             parse_model_reply('{"ops": }')
 
+    def test_unusable_model_replies_never_become_user_facing_messages(self):
+        payload = example_payload()
+        for raw_reply in ("", "reason", "operation1 ...", '{"ops": }'):
+            with self.subTest(raw_reply=raw_reply):
+                calls = []
+
+                def fake_open_url(request, timeout):
+                    calls.append(request)
+                    return MockResponse(
+                        {"choices": [{"message": {"content": raw_reply}}]}
+                    )
+
+                with redirect_stdout(io.StringIO()):
+                    with self.assertRaises(ModelResponseError):
+                        request_model_edit(
+                            payload,
+                            "test-key",
+                            open_url=fake_open_url,
+                        )
+
+                self.assertEqual(len(calls), 2)
+                message = ai_request_failure_message(payload["instruction"])
+                self.assertIn("I can't do that yet: Move Maya closer to Jo.", message)
+                if raw_reply:
+                    self.assertNotIn(raw_reply, message)
+
+    def test_known_unsupported_request_messages_are_app_authored(self):
+        state = example_payload()["state"]
+        self.assertEqual(
+            known_unsupported_request_message("rename dancers", state),
+            "I can't rename dancers yet. Change a dancer's name in Dancer Controls.",
+        )
+        self.assertEqual(
+            known_unsupported_request_message("move all red dancers", state),
+            "I can't select dancers by color yet. Select the dancers on stage, then retry.",
+        )
+
     def test_model_output_rejects_unknown_names_bad_numbers_and_raw_coordinates(self):
         payload = example_payload()
         with self.assertRaises(ModelResponseError):
@@ -1887,13 +1926,20 @@ class EditApiTests(unittest.TestCase):
 
         self.assertEqual(responses, [(502, {
             "ops": [],
-            "message": "Operation 1 uses unknown op 'teleport'.",
+            "message": ai_request_failure_message(payload["instruction"]),
         })])
 
     def test_json_mode_unsupported_falls_back_without_response_format(self):
         payload = example_payload()
         valid_result = {
-            "choices": [{"message": {"content": '{"ops":[],"explanation":"No edit."}'}}]
+            "choices": [{
+                "message": {
+                    "content": (
+                        '{"ops":[{"op":"swap","a":"Maya","b":"Jo"}],'
+                        '"explanation":"Swap the dancers."}'
+                    )
+                }
+            }]
         }
         requests = []
 
@@ -1915,7 +1961,7 @@ class EditApiTests(unittest.TestCase):
         output = io.StringIO()
         with redirect_stdout(output):
             result = request_model_edit(payload, "test-key", open_url=fake_open_url)
-        self.assertEqual(result["ops"], [])
+        self.assertEqual(result["ops"], [{"op": "swap", "a": "Maya", "b": "Jo"}])
         self.assertIn("response_format", requests[0])
         self.assertNotIn("response_format", requests[1])
 

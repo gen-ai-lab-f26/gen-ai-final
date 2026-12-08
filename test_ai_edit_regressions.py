@@ -327,10 +327,10 @@ class AIEditRegressionTests(unittest.TestCase):
         self.assertAlmostEqual(center_x, stage["widthFt"] / 2, delta=1)
         self.assertAlmostEqual(center_y, stage["depthFt"] / 2, delta=1)
 
-    def test_no_op_roster_refusal_is_shown_without_changing_formation(self):
+    def test_model_refusal_uses_app_authored_fallback_without_changing_formation(self):
         run_eval.install_state(self.page, copy.deepcopy(self.state))
         before = run_eval.snapshot(self.page)
-        response, _body, ops, outcome, message, _latency = run_eval.submit_case(
+        response, _body, ops, outcome, _message, _latency = run_eval.submit_case(
             self.page,
             {"id": "no-op-refusal", "prompt": "Delete everyone."},
             before,
@@ -340,8 +340,9 @@ class AIEditRegressionTests(unittest.TestCase):
         self.assertEqual(response.status, 200)
         self.assertEqual(ops, [])
         self.assertEqual(outcome, "refusal")
-        self.assertIn("delete the entire roster", message)
-        self.assertEqual(self.page.locator("#ai-chat-status").inner_text(), message)
+        status_message = self.page.locator("#ai-chat-status").inner_text()
+        self.assertIn("I can't do that yet: Delete everyone.", status_message)
+        self.assertNotIn("delete the entire roster", status_message)
         self.assertTrue(self.page.locator("#ai-preview").is_hidden())
         self.assertEqual(run_eval.snapshot(self.page), before)
 

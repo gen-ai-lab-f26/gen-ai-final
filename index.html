@@ -213,9 +213,10 @@
                         </div>
                       </fieldset>
                       <div id="custom-stage-controls" class="geometry-custom-stage" hidden>
-                        <label for="stage-width-ft">Width (ft)<input id="stage-width-ft" type="number" min="2" step="1" value="40" required></label>
-                        <label for="stage-depth-ft">Depth (ft)<input id="stage-depth-ft" type="number" min="3" step="1" value="30" required></label>
+                        <label for="stage-width-ft">Width (ft)<input id="stage-width-ft" type="number" min="10" max="100" step="1" value="40" required></label>
+                        <label for="stage-depth-ft">Depth (ft)<input id="stage-depth-ft" type="number" min="10" max="100" step="1" value="30" required></label>
                       </div>
+                      <p id="stage-size-limit-note" class="geometry-setting-help" role="status" hidden>Stage size limited to 10-100 ft.</p>
                     </div>
                     <div id="geometry-check-options" class="geometry-check-options">
                       <div class="geometry-presets" aria-label="Geometry presets">

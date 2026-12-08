@@ -132,6 +132,7 @@ const minSpacingInput = document.querySelector("#min-spacing-ft");
 const maxSpeedInput = document.querySelector("#max-speed-ft-per-sec");
 const stageWidthInput = document.querySelector("#stage-width-ft");
 const stageDepthInput = document.querySelector("#stage-depth-ft");
+const stageSizeLimitNote = document.querySelector("#stage-size-limit-note");
 const stagePresetInputs = Array.from(
   document.querySelectorAll('input[name="stage-preset"]'),
 );
@@ -1642,16 +1643,21 @@ function handleGeometrySettingsChange(event) {
   const settings = stageBlockingState.settings;
   const previousStage = { ...stageBlockingState.stage };
   let stageDimensionsChanged = false;
+  let stageSizeWasLimited = false;
   if (event.target === stageWidthInput || event.target === stageDepthInput) {
     const input = event.target;
     const dimensionName = input === stageWidthInput ? "Stage width" : "Stage depth";
-    const minimum = input === stageWidthInput ? 2 : 3;
-    const dimension = parsePositiveInput(input, dimensionName);
-    if (dimension === null) return;
-    if (!Number.isInteger(dimension) || dimension < minimum) {
-      setGeometrySettingsError(`${dimensionName} must be a whole number of at least ${minimum} ft.`);
+    const enteredDimension = Number(input.value);
+    if (!input.value.trim() || !Number.isFinite(enteredDimension)) {
+      setGeometrySettingsError(`${dimensionName} must be a number from 10 to 100 ft.`);
       return;
     }
+    if (!Number.isInteger(enteredDimension)) {
+      setGeometrySettingsError(`${dimensionName} must be a whole number from 10 to 100 ft.`);
+      return;
+    }
+    const dimension = Math.max(10, Math.min(100, enteredDimension));
+    stageSizeWasLimited = dimension !== enteredDimension;
     if (input === stageWidthInput) stageBlockingState.stage.widthFt = dimension;
     else stageBlockingState.stage.depthFt = dimension;
     stageDimensionsChanged = true;
@@ -1687,6 +1693,7 @@ function handleGeometrySettingsChange(event) {
   }
   highlightedDancerIds.clear();
   highlightedIssueKind = null;
+  stageSizeLimitNote.hidden = !stageSizeWasLimited;
   setGeometrySettingsError("");
   syncGeometrySettingsInputs();
   refreshGeometryIssues();

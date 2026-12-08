@@ -536,6 +536,32 @@ class AIEditRegressionTests(unittest.TestCase):
         self.assert_stage_positions_scaled(large, restored, (40 * 30 / (60 * 40)) ** 0.5)
         self.assert_stage_positions_scaled(original, restored, 1)
 
+    def test_custom_stage_dimensions_clamp_to_ten_and_hundred_feet(self):
+        run_eval.install_state(self.page, run_eval.load_fixture("s1_grid16"))
+        self.page.locator('input[name="stage-preset"][value="custom"]').check()
+
+        width = self.page.locator("#stage-width-ft")
+        width.fill("5")
+        width.dispatch_event("change")
+        self.assertEqual(width.input_value(), "10")
+        self.assertEqual(
+            self.page.locator("#stage-size-limit-note").inner_text(),
+            "Stage size limited to 10-100 ft.",
+        )
+        self.assertEqual(
+            self.page.evaluate("window.stageBlockingState.stage.widthFt"),
+            10,
+        )
+
+        depth = self.page.locator("#stage-depth-ft")
+        depth.fill("120")
+        depth.dispatch_event("change")
+        self.assertEqual(depth.input_value(), "100")
+        self.assertEqual(
+            self.page.evaluate("window.stageBlockingState.stage.depthFt"),
+            100,
+        )
+
     def test_double_v_is_nested_aligned_centered_and_fits_multiple_stages(self):
         scenarios = [
             (6, {"widthFt": 24, "depthFt": 18}),

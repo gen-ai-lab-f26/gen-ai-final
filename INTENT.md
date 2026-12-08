@@ -1,6 +1,6 @@
 # INTENT.md: one-page product brief
 
-**Product:** Blockr · **Team:** Laura Lu (solo) · **Product Page:** https://github.com/gen-ai-lab-f26/gen-ai-final.git · **Online Deployment:** https://blockr-j358.onrender.com
+**Product:** Blockr · **Team:** Laura Lu (solo) · **Product Page:** https://github.com/gen-ai-lab-f26/gen-ai-final · **Online Deployment:** https://blockr-j358.onrender.com
 
 ## 1. Who is it for?
 
@@ -14,7 +14,7 @@
 
 ## 3. Your core claim
 
-Choreographers can revise a formation faster than manually repositioning 15–25 dots, while seeing geometry issues before approving edits. For common formation changes, a captain can get a usable arrangement in about 10 seconds with Blockr, versus 30-90 seconds by hand.
+Choreographers can revise a formation faster than manually repositioning 15–30 dots, while seeing geometry issues before approving edits. For common formation changes, a captain can get a usable arrangement in about 10 seconds with Blockr, versus 30-90 seconds by hand.
 
 ## 4. Why not just use a plain AI chat?
 
@@ -31,7 +31,7 @@ Every AI edit appears as a preview on the stage. Nothing changes until the capta
 
 ## 7. Your first 50 users
 
-Email the outreach list in Section 1, with the Product Page link and a shared password in each message. Ask each captain to pass it to the other choreographers on their team and use it to stage an upcoming performance. The shared password also limits who can spend the AI budget. Blockr is hosted on Render's free plan. Formations are saved in each browser, so there are no accounts to set up. Estimated AI cost for 50 users at an assumed 100 requests each per month: about $3 per month; hosting is $0 on the free plan.
+Blockr is a working prototype that is not ready for wide release yet. Therefore, the next step is feature development and more testing before broader pilot. To pilot with the first 50 users, I'd email the outreach list in Section 1, with the Product Page link and a shared password in each message. Ask each captain to pass it to the other choreographers on their team and use it to stage an upcoming performance. The shared password also limits who can spend the AI budget. Blockr is hosted on Render's free plan. Formations are saved in each browser, so there are no accounts to set up. Estimated AI cost for 50 users at an assumed 100 requests each per month: about $3 per month; hosting is $0 on the free plan.
 
 ## 8. Not building (yet)
 

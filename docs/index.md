@@ -4,9 +4,9 @@ AI-assisted stage blocking for dance team captains and choreographers. Describe 
 
 [Try Blockr](https://blockr-j358.onrender.com) · [Code](https://github.com/gen-ai-lab-f26/gen-ai-final) · [90-second demo video](https://drive.google.com/file/d/153A8uOXrOxiAS0l4bdoOu1y7jkmNhRzJ/view?usp=sharing) · [Product brief](https://github.com/gen-ai-lab-f26/gen-ai-final/blob/main/INTENT.md) · [Test log](https://github.com/gen-ai-lab-f26/gen-ai-final/blob/main/TEST_LOG.md)
 
-Blockr uses a shared password to limit AI spend. Password can be found on demo slideshow from class and privately shared to individual testers. The app runs on Render's free plan, so the first load after idle time can take about a minute.
+Blockr requires a shared access code. Contact me for access. The app runs on Render's free plan, so the first load after inactivity can take about a minute.
 
-![Blockr in use: "make 3 lines", then a circle, then playing the sequence](blockr-demo.gif)/Users/lauralu/gen-ai-final/docs/BlockrGIF.mov
+![Blockr in use: "make 3 lines", then a circle, then playing the sequence](docs/blockr-demo.gif)
 
 ## Who it's for
 
@@ -81,9 +81,9 @@ Two people outside the project tested Blockr. Full notes are in Section 3 of the
 
 ## Our call
 
-**Ready for a small, supervised pilot, not a wide release.**
+**Working prototype, not yet ready for a real-user release.**
 
-All five live checks passed on December 8, and Blockr was faster than ArrangeUs on three of the four timed tasks (swap was faster by hand). Every AI edit is previewed, code places the dancers, and unsupported requests get a plain explanation.
+All five live checks passed on December 8, and Blockr was faster than ArrangeUs on three of the four timed tasks (swap was faster by hand). Every AI edit is previewed, code places the dancers, and unsupported requests get a plain explanation. These tests were single-run comparisons.
 
 What still needs work: each check was one run; the earlier full live suite passed 71/147 and has not been rerun on the final build; Blockr applies one layout per request and does not select dancers by color or rename them; Add Dancer and the timeline are still unclear to new users; formations are saved only in each browser (no accounts); and only two outside testers have used it. We also have not yet tested whether captains will want AI for blocking at all. The next step is a small pilot with captains from 10+ dance teams.
 

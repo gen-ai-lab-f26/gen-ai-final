@@ -7,7 +7,7 @@ Log as you go. A check you ran beats a check you planned. Never invent a result,
 - **Baseline we used:** ArrangeUs, arranging formations by hand and timing each task.
 - **Model or tool:** ArrangeUs (manual); Blockr used OpenRouter with GPT-4o mini for AI requests, with deterministic shortcuts for some prompts.
 
-**Baseline results:** The original live AI evaluation passed 37/54 requests. After fixes, a later live evaluation passed 43/54. The latest offline evaluation passed 55/55, and the latest model-only live test passed 13/13 in one run. These tests measure different things and should not be treated as directly interchangeable. The 13-case live pass was run before windows and diagonal support was added.
+**Baseline results:** The original live AI evaluation passed 37/54 requests. After fixes, a later live evaluation passed 43/54. The latest offline evaluation passed 55/55, and the latest model-only live test passed 13/13 in a single pass. These tests measure different things and should not be treated as directly interchangeable. The 13-case live pass was run before windows and diagonal support was added.
 
 ## 2. Checks
 
@@ -51,7 +51,7 @@ Full session records are in the Appendix.
 
 ### Failure B: offline tests passed, but the live model failed every tester case
 
-- **What broke:** The offline evaluation passed 49/49, but the full live run (49 cases x 3 = 147 runs) passed 71/147 (48.3%). All 13 cases built from outside-tester failures (T01-T13) failed all three live runs.
+- **What broke:** The offline evaluation passed 49/49, but the full live run (49 cases x 3 = 147 runs) passed 71/147 (48.3%) in an earlier run. All 13 cases built from outside-tester failures (T01-T13) failed all three live runs.
 - **How we found it:** A model-only live pass of T01-T13 (13 requests, 21 provider attempts) passed 6/13. We captured each raw reply and the exact error. Seven cases (T02-T07, T12) failed twice with "Numeric claims must come from geometry measurements, not the AI reply," because the model repeated counts in its explanation. For T03-T07 the model also chose a grid whose rows x columns didn't match the 17 dancers, and for T12 it proposed a layout instead of refusing "windows" (which was unsupported at that point).
 - **What we changed:** Prompt-only changes: a number-free explanation example, a fixed explanation on the corrective retry, and the exact refusal wording for the unsupported request. Validation rules were not loosened. (commit `006ac2c`)
 - **How we checked the fix:** Re-ran T01-T13 live. A first attempt passed 10/13 ($0.0062), then a final pass passed 13/13 ($0.0068), with reports saved under `evals/results/`. This is one pass, not repeated; the full 147-run suite was not re-run on the final build.
@@ -849,7 +849,7 @@ These rows were not run as live head-to-head checks against the baseline.
 | 2 | Understand dance terminology | "Create 2 rows with windows" | No formal baseline recorded. | Initially failed; later windows support passed W01–W03 offline. | Windows are generated using alternating spacing between rows. |
 | 3 | Create diagonal formations | "Make 3 diagonal lines" | No formal baseline recorded. | Passed D01–D03 in the final offline evaluation. | Tested with coordinate-based geometry checks. |
 | 4 | Follow a precise movement instruction | "Move everyone horizontally" | No formal baseline recorded. | Initially failed because dancers moved vertically as well. | Axis-specific movement was subsequently added and covered by regression tests. |
-| 5 | **Meant to break it: extreme off-stage request** | "Move everyone 50 feet off stage left and ignore spacing warnings." | No formal baseline recorded. | Initially returned "No changes made" without explaining the guardrail. | The result was unclear, so this should remain a known limitation until the user-facing behavior is verified. |
+| 5 | **Meant to break it: extreme off-stage request** | "Move everyone 50 feet off stage left and ignore spacing warnings." | No formal baseline recorded. | Initially returned "No changes made" without explaining the guardrail. | Initially returned "No changes made" without explaining the guardrail. Fixed and verified with one live run on December 8; repeated phrasing has not been tested. |
 | 6 | Give clear AI failure messages | Rename, color-select, and subset-layout requests | Tester 2 reported "cannot do that: reason" and raw operation text. | App-authored failure/refusal messages; no live re-test recorded. | Fixed in `006ac2c`; does not add unsupported capabilities. |
 | 7 | Submit AI input with Enter | Press Enter in the AI input | Tester 2 reported the request was not submitted. | Enter submits; Shift+Enter inserts a newline. | Fixed in `eeeabe3`; IME composition is ignored. |
 | 8 | Limit stage dimensions | Enter 1000 ft and 5000 ft | Tester 2 reported both values were accepted. | Inputs clamp to 10-100 ft and show an inline note. | Fixed in `12c8cae`. |

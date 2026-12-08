@@ -397,7 +397,7 @@ class EditApiTests(unittest.TestCase):
                 "make a double V",
             )
 
-    def test_grid_request_selects_requested_roster_count_and_center_anchor(self):
+    def test_grid_request_targets_full_roster_and_centers(self):
         state = example_payload()["state"]
         state["dancers"].extend(
             [
@@ -416,14 +416,11 @@ class EditApiTests(unittest.TestCase):
         self.assertIsNotNone(result)
         operation = result["ops"][0]
         self.assertEqual((operation["rows"], operation["cols"]), (4, 4))
-        self.assertEqual(
-            operation["dancers"],
-            [dancer["name"] for dancer in state["dancers"][:16]],
-        )
+        self.assertEqual(operation["dancers"], "all")
         self.assertEqual(operation["anchor"], "center")
         self.assertEqual(
             result["explanation"],
-            "Arrange the selected dancers in the requested grid.",
+            "Arrange the dancers in the requested grid.",
         )
 
     def test_even_row_request_is_deterministic_instead_of_trusting_model_explanation(self):

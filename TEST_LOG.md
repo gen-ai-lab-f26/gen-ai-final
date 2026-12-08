@@ -792,3 +792,9 @@ The test started with 16 dancers randomly and semi-evenly scattered on screen. T
 - **Changes:** Known geometry assertion failures now receive concise app-written guidance. Grid slot mismatches report the required and available dancer counts and suggest the requested row count; unexpected errors retain the generic fallback.
 - **Checks:** Regressions cover an 8-dancer 4-by-4 mismatch, an unexpected exception, and a successful 16-dancer 4-by-4 preview. `python3 -m unittest -v` passed **127/127**; `python3 evals/run_eval.py --offline` passed **55/55** (`evals/results/20261208T0020180500.md`); `git diff --check` passed.
 - **Scope:** no live model calls; no layout logic, routing, prompt, or validation-rule changes.
+
+## Formation layouts ignore incidental selection — 2026-12-08
+
+- **Changes:** Whole-formation layout operations use all dancers unless the request explicitly refers to the current selection. The deterministic shortcut now receives the selected IDs to preserve explicit selection wording; movement operations remain selection-scoped. Grid mismatch guidance reports how many dancers are selected and how to deselect.
+- **Checks:** Regressions cover 16 dancers with one selected, selection-scoped movement, and the selected-grid mismatch message. `python3 -m unittest -v` passed **129/129**; `python3 evals/run_eval.py --offline` passed **55/55** (`evals/results/20261208T0028540500.md`); `git diff --check` passed.
+- **Scope:** no live model calls; no prompt, geometry, validation-rule, or offline-eval harness changes.

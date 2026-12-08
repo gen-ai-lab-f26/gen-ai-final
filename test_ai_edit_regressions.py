@@ -353,12 +353,29 @@ class AIEditRegressionTests(unittest.TestCase):
             (operation["kind"], operation["rows"], operation["cols"]),
             ("grid", 4, 4),
         )
+        self.assertEqual(operation["dancers"], "all")
 
         self.page.unroute("**/api/edit**")
-        replies = copy.deepcopy(self.replies)
-        replies["exact-grid"] = {**result, "source": "deterministic"}
-        run_eval.prepare_offline_route(self.page, replies)
+
+        def route_edit(route):
+            if route.request.url.endswith("/api/edit/audit"):
+                route.fulfill(status=200, json={"ok": True})
+                return
+            route.fulfill(
+                status=200,
+                json={
+                    **result,
+                    "ops": [{**operation, "dancers": "selected"}],
+                    "source": "deterministic",
+                },
+            )
+
+        self.page.route("**/api/edit**", route_edit)
         run_eval.install_state(self.page, copy.deepcopy(self.state))
+        self.page.evaluate(
+            "(id) => selectedDancerIds.add(id)",
+            self.state["dancers"][0]["id"],
+        )
         before = run_eval.snapshot(self.page)
         response, _body, _ops, outcome, message, _latency = run_eval.submit_case(
             self.page,
@@ -370,6 +387,7 @@ class AIEditRegressionTests(unittest.TestCase):
         self.page.wait_for_function(
             "() => !document.querySelector('#ai-preview').hidden"
         )
+        self.assertEqual(self.page.evaluate("previewState.dancers.length"), 16)
         preview = self.page.evaluate(
             """({state, operation}) =>
               FormationGeometry.applyStructuredOperations(
@@ -385,6 +403,102 @@ class AIEditRegressionTests(unittest.TestCase):
         self.assertEqual(len(row_groups), 4)
         self.assertEqual([len(row) for row in row_groups.values()], [4, 4, 4, 4])
         self.assertEqual(run_eval.snapshot(self.page), before)
+
+    def test_move_selected_dancers_keeps_the_current_selection(self):
+        state = copy.deepcopy(self.state)
+        selected_id = state["dancers"][0]["id"]
+        requests = []
+        operation = {
+            "op": "move",
+            "dancers": "selected",
+            "distanceFt": 2,
+            "direction": "stage_left",
+        }
+
+        def route_edit(route):
+            request = route.request
+            if request.url.endswith("/api/edit/audit"):
+                route.fulfill(status=200, json={"ok": True})
+                return
+            if request.url.endswith("/api/edit"):
+                requests.append(request.post_data_json)
+                route.fulfill(
+                    status=200,
+                    json={
+                        "ops": [operation],
+                        "explanation": "Move the selected dancers left.",
+                        "source": "deterministic",
+                    },
+                )
+                return
+            route.continue_()
+
+        self.page.unroute("**/api/edit**")
+        self.page.unroute("**/api/edit/audit**")
+        self.page.route("**/api/edit**", route_edit)
+        run_eval.install_state(self.page, state)
+        self.page.evaluate(
+            "(id) => selectedDancerIds.add(id)",
+            selected_id,
+        )
+        before = run_eval.snapshot(self.page)
+        response, _body, _ops, outcome, message, _latency = run_eval.submit_case(
+            self.page,
+            {"id": "selected-move", "prompt": "move the selected dancers left"},
+            before,
+            already_installed=True,
+        )
+        self.assertEqual(outcome, "accepted", f"HTTP {response.status}: {message}")
+        self.page.wait_for_function("() => previewState !== null")
+        self.assertEqual(requests[0]["selectedDancerIds"], [selected_id])
+        changed_ids = self.page.evaluate(
+            """({before, after}) => Object.keys(before).filter(
+              (id) => before[id].x !== after[id].x || before[id].y !== after[id].y
+            )""",
+            {
+                "before": state["formations"][0]["positions"],
+                "after": self.page.evaluate(
+                    "previewState.formations[0].positions"
+                ),
+            },
+        )
+        self.assertEqual(changed_ids, [selected_id])
+
+    def test_selected_grid_mismatch_explains_selection_count_and_deselect_action(self):
+        instruction = "make 4 lines of 4 for the selected dancers"
+        selected_id = self.state["dancers"][0]["id"]
+        result = deterministic_edit_for_instruction(
+            self.state,
+            instruction,
+            selected_dancer_ids=[selected_id],
+        )
+        self.assertEqual(result["ops"][0]["dancers"], "selected")
+        self.page.unroute("**/api/edit**")
+
+        def deterministic_route(route):
+            if route.request.url.endswith("/api/edit/audit"):
+                route.fulfill(status=200, json={"ok": True})
+                return
+            route.fulfill(
+                status=200,
+                json={**result, "source": "deterministic"},
+            )
+
+        self.page.route("**/api/edit**", deterministic_route)
+        run_eval.install_state(self.page, copy.deepcopy(self.state))
+        self.page.evaluate(
+            "(id) => selectedDancerIds.add(id)",
+            selected_id,
+        )
+        self.page.locator("#ai-edit-instruction").fill(instruction)
+        self.page.locator("#ai-edit-form").evaluate(
+            "form => form.requestSubmit()"
+        )
+        self.page.get_by_text(
+            "That layout needs 16 dancers but 1 is selected. Click empty stage space to deselect, or ask for 'make 4 lines'.",
+            exact=True,
+        ).wait_for()
+        self.assertTrue(self.page.locator("#ai-preview").is_hidden())
 
     def test_empty_performance_gets_clear_message_before_ai_request(self):
         empty_state = copy.deepcopy(self.state)
@@ -449,7 +563,7 @@ class AIEditRegressionTests(unittest.TestCase):
         )
         self.page.get_by_text(message, exact=True).wait_for()
         self.assertEqual(routed_operations[0]["kind"], "grid")
-        self.assertEqual(len(routed_operations[0]["dancers"]), 8)
+        self.assertEqual(routed_operations[0]["dancers"], "all")
         self.assertTrue(self.page.locator("#ai-preview").is_hidden())
 
     def test_unknown_geometry_exception_keeps_generic_fallback(self):

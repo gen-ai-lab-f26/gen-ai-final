@@ -1211,7 +1211,9 @@ def _requests_new_formation(instruction):
     )
 
 
-def deterministic_edit_for_instruction(state, instruction, layout_context=None):
+def deterministic_edit_for_instruction(
+    state, instruction, layout_context=None, selected_dancer_ids=None
+):
     roster = state["dancers"]
     explicit_names = [
         dancer["name"]
@@ -1239,6 +1241,18 @@ def deterministic_edit_for_instruction(state, instruction, layout_context=None):
         if name not in ordered_explicit_names:
             ordered_explicit_names.append(name)
 
+    has_selection = bool(selected_dancer_ids) and bool(
+        re.search(
+            r"\b(?:selected|these|them)\b|\bthe\s+\w+\s+ones\b",
+            instruction,
+            flags=re.IGNORECASE,
+        )
+    )
+    layout_selector = (
+        "selected"
+        if has_selection
+        else "all"
+    )
     double_v_requested = re.search(
         r"\bdouble[\s-]+vs?\b", instruction, flags=re.IGNORECASE
     )
@@ -1246,7 +1260,7 @@ def deterministic_edit_for_instruction(state, instruction, layout_context=None):
     if re.search(r"\btriangle\b", instruction, flags=re.IGNORECASE):
         operation = {
             "op": "triangle",
-            "dancers": "all",
+            "dancers": layout_selector,
             "apex": "downstage",
         }
         if ordered_explicit_names and re.search(r"\bfront\b", instruction, flags=re.IGNORECASE):
@@ -1281,7 +1295,7 @@ def deterministic_edit_for_instruction(state, instruction, layout_context=None):
             "ops": [{
                 "op": "layout",
                 "kind": "windows",
-                "dancers": "all",
+                "dancers": layout_selector,
                 "rows": row_count,
                 "anchor": "center",
                 "extent": "current",
@@ -1318,7 +1332,7 @@ def deterministic_edit_for_instruction(state, instruction, layout_context=None):
         return {
             "ops": [{
                 "op": "diagonal_lines",
-                "dancers": "all",
+                "dancers": layout_selector,
                 "lines": line_count,
                 "direction": direction,
             }],
@@ -1340,7 +1354,7 @@ def deterministic_edit_for_instruction(state, instruction, layout_context=None):
         return {
             "ops": [{
                 "op": "rotate_ring",
-                "dancers": "all",
+                "dancers": layout_selector,
                 "steps": _parse_count_token(rotation_match.group(1)),
                 "direction": direction,
             }],
@@ -1383,8 +1397,16 @@ def deterministic_edit_for_instruction(state, instruction, layout_context=None):
             instruction,
             flags=re.IGNORECASE,
         )
-        selected_names = explicit_names or [dancer["name"] for dancer in roster]
-        if explicitly_new_double_v and len(selected_names) < 6:
+        selected_names = explicit_names or (
+            layout_selector
+            if layout_selector == "selected"
+            else [dancer["name"] for dancer in roster]
+        )
+        if (
+            explicitly_new_double_v
+            and isinstance(selected_names, list)
+            and len(selected_names) < 6
+        ):
             return {
                 "ops": [],
                 "explanation": "A double V needs more dancers.",
@@ -1395,7 +1417,7 @@ def deterministic_edit_for_instruction(state, instruction, layout_context=None):
         operations.append(
             {
                 "op": "scale",
-                "dancers": "all",
+                "dancers": layout_selector,
                 "factor": spacing_factor,
                 "about": "stage center",
             }
@@ -1418,8 +1440,12 @@ def deterministic_edit_for_instruction(state, instruction, layout_context=None):
         }
 
     if double_v_requested:
-        selected_names = explicit_names or [dancer["name"] for dancer in roster]
-        if len(selected_names) < 6:
+        selected_names = explicit_names or (
+            layout_selector
+            if layout_selector == "selected"
+            else [dancer["name"] for dancer in roster]
+        )
+        if isinstance(selected_names, list) and len(selected_names) < 6:
             return {
                 "ops": [],
                 "explanation": "A double V needs more dancers.",
@@ -1460,9 +1486,7 @@ def deterministic_edit_for_instruction(state, instruction, layout_context=None):
         if not 1 <= rows <= 30 or not 1 <= columns <= 30:
             return None
         slot_count = rows * columns
-        selected_names = explicit_names or [
-            dancer["name"] for dancer in roster[:slot_count]
-        ]
+        selected_names = explicit_names or layout_selector
         anchor_match = re.search(
             r"\b(stage\s*left|stage\s*right|left|right|upstage|downstage|center(?:ed|ing)?|middle)\b",
             instruction,
@@ -1475,11 +1499,11 @@ def deterministic_edit_for_instruction(state, instruction, layout_context=None):
                 anchor = anchor_text
             elif anchor_text in {"left", "right"}:
                 anchor = f"stage_{anchor_text}"
-        if len(selected_names) < slot_count:
+        if isinstance(selected_names, list) and len(selected_names) < slot_count:
             explanation = "The requested grid needs more selected dancers."
-        elif len(selected_names) > slot_count:
+        elif isinstance(selected_names, list) and len(selected_names) > slot_count:
             explanation = "The requested grid has fewer positions than selected dancers."
-        elif len(selected_names) < len(roster):
+        elif selected_names == "selected":
             explanation = "Arrange the selected dancers in the requested grid."
         else:
             explanation = "Arrange the dancers in the requested grid."
@@ -1516,7 +1540,7 @@ def deterministic_edit_for_instruction(state, instruction, layout_context=None):
                 "ops": [{
                     "op": "layout",
                     "kind": "rows",
-                    "dancers": "all",
+                    "dancers": layout_selector,
                     "rows": rows,
                     "anchor": "current",
                     "extent": "current",
@@ -1535,7 +1559,7 @@ def deterministic_edit_for_instruction(state, instruction, layout_context=None):
             operation = {
                 "op": "layout",
                 "kind": "columns",
-                "dancers": "all",
+                "dancers": layout_selector,
                 "cols": columns,
                 "anchor": "current",
                 "extent": "current",
@@ -2479,6 +2503,7 @@ class AppHandler(SimpleHTTPRequestHandler):
                 state,
                 instruction,
                 _layout_context,
+                payload.get("selectedDancerIds"),
             )
             if revision_feedback is None
             else None

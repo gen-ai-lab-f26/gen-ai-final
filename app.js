@@ -1021,6 +1021,53 @@ function aiRequestFailureMessage(instruction) {
   );
 }
 
+const WHOLE_FORMATION_LAYOUT_KINDS = new Set([
+  "grid",
+  "rows",
+  "columns",
+  "windows",
+  "circle",
+  "arc",
+  "wedge",
+  "v",
+  "diamond",
+  "x",
+  "line",
+]);
+const WHOLE_FORMATION_LAYOUT_OPS = new Set([
+  "diagonal_lines",
+  "double_v",
+  "rotate_ring",
+  "triangle",
+  "v",
+]);
+
+function requestTargetsSelectedDancers(instruction) {
+  return /\b(?:selected|these|them)\b|\bthe\s+\w+\s+ones\b/i.test(instruction);
+}
+
+function scopeFormationLayoutOperations(operations, instruction) {
+  const targetsSelectedDancers =
+    selectedDancerIds.size > 0 && requestTargetsSelectedDancers(instruction);
+  return operations.map((operation) => {
+    const isWholeFormationLayout =
+      (operation.op === "layout" &&
+        WHOLE_FORMATION_LAYOUT_KINDS.has(operation.kind)) ||
+      WHOLE_FORMATION_LAYOUT_OPS.has(operation.op);
+    if (!isWholeFormationLayout) return operation;
+    if (targetsSelectedDancers) {
+      if (operation.dancers === "selected") return operation;
+      return { ...operation, dancers: "selected" };
+    }
+    const target = "all";
+    if (operation.dancers === target) return operation;
+    if (operation.dancers === "selected") {
+      return { ...operation, dancers: target };
+    }
+    return operation;
+  });
+}
+
 function knownAIEditFailureMessage(error, instruction) {
   if (!(error instanceof Error)) return null;
   const gridMismatch = error.message.match(
@@ -1031,6 +1078,17 @@ function knownAIEditFailureMessage(error, instruction) {
     const requestedRows = instruction.match(
       /\b(\d+)\s+(?:lines?|rows?)\s+of\b/i,
     )?.[1] ?? availableDancers;
+    const selectedCount = selectedDancerIds.size;
+    if (
+      selectedCount > 0 &&
+      selectedCount < stageBlockingState.dancers.length
+    ) {
+      const selectedVerb = selectedCount === 1 ? "is" : "are";
+      return (
+        `That layout needs ${requiredDancers} dancers but ${selectedCount} ${selectedVerb} selected. ` +
+        `Click empty stage space to deselect, or ask for 'make ${requestedRows} lines'.`
+      );
+    }
     return (
       `That layout needs ${requiredDancers} dancers but there are ${availableDancers}. ` +
       `Add or remove dancers, or ask for 'make ${requestedRows} lines' to split everyone evenly.`
@@ -1335,7 +1393,7 @@ async function handleAIEditSubmit(event) {
     const applyProposal = (operations) =>
       FormationGeometry.applyStructuredOperations(
         stageBlockingState,
-        operations,
+        scopeFormationLayoutOperations(operations, instruction),
         selectedFormationIndex,
         [...selectedDancerIds],
         {

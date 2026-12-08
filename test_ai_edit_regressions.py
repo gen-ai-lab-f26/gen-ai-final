@@ -164,10 +164,17 @@ class AIEditRegressionTests(unittest.TestCase):
         cls.http_server.server_close()
 
     def setUp(self):
+        self.page = self.browser.new_page()
+        run_eval.prepare_offline_route(self.page, self.replies)
+        self.page.goto(f"{self.url}/index.html")
         self.state = run_eval.load_fixture("s1_grid16")
+        run_eval.install_state(self.page, copy.deepcopy(self.state))
         self.page.evaluate(
             "document.querySelector('.geometry-panel').open = true"
         )
+
+    def tearDown(self):
+        self.page.close()
 
     def _small_stage_v_state(self):
         state = run_eval.load_fixture("s1_grid16")

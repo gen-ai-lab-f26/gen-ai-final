@@ -1,20 +1,20 @@
 # INTENT.md: one-page product brief
 
-**Product:** Blockr · **Team:** Laura Lu (solo) · **Product Page:** https://blockr-j358.onrender.com
+**Product:** Blockr · **Team:** Laura Lu (solo) · **Product Page:** https://github.com/gen-ai-lab-f26/gen-ai-final.git · **Online Deployment:** https://blockr-j358.onrender.com
 
 ## 1. Who is it for?
 
-- **The person:** Captains and choreographers of student and street-style dance teams (15-30 dancers) who plan stage formations and now drag every dancer by hand in ArrangeUs/Choreographic
+- **The person:** Captains and choreographers of student and street-style dance teams (15-30 dancers) who plan stage formations and now drag every dancer by hand in ArrangeUs
 - **How you'll reach them to test:** Two outside testers so far: a student-choreographer in NYC and the leader of a dance troupe at Northwestern (Dec 6-7). Next, I will email at least 10 NYU troupes (such as Pulse, Kinesis, the Ballet Company, NYU Dance Team, Asian Fusion, Diablo, and Dillagi), student troupes at nearby schools (CUNY Baruch, Rutgers, Stony Brook, Columbia), and NYC street-style teams (such as the Neighbors, Outburst, and my own team, Synchronic, whose results I will label as coming from the author's team).
 
 ## 2. Their workflow today, and with your product
 
-- **Today (before):** Open ArrangeUs/Choreographic and drag dots one at a time. In our timed checks (one run each, by hand), "4 lines of 4" took 47.7 s, "2 rows with windows" 1 min 30 s, and "make a circle" 1 min 25 s, and the circle was not symmetrical.
+- **Today (before):** Open ArrangeUs and drag dots one at a time. In our timed checks (one run each, by hand), "4 lines of 4" took 47.7 s, "2 rows with windows" 1 min 30 s, and "make a circle" 1 min 25 s, and the circle was not symmetrical.
 - **With your product (after):** Type the change in plain English, for example "make 4 lines of 4." Blockr shows a preview on the stage, with geometry flags for tight spacing and fast transitions. The same three tasks took 8.1 s, 9.4 s, and 8.9 s.
 
 ## 3. Your core claim
 
-Choreographers can revise a formation or adapt it for missing dancers faster than manually repositioning 15–25 dots, while seeing geometry issues before approving edits. For common formation changes, a captain can get a usable arrangement in about 10 seconds with Blockr, versus 30-90 seconds by hand.
+Choreographers can revise a formation faster than manually repositioning 15–25 dots, while seeing geometry issues before approving edits. For common formation changes, a captain can get a usable arrangement in about 10 seconds with Blockr, versus 30-90 seconds by hand.
 
 ## 4. Why not just use a plain AI chat?
 

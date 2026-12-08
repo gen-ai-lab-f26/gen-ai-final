@@ -18,6 +18,8 @@
   --color-control-disabled: #71859B;
   --color-error: #C13748;
   --color-error-text: #9C2638;
+  --color-spacing-flag: #C13748;
+  --color-transition-flag: #1677A8;
   --color-warning: #FFB020;
   --color-warning-text: #805000;
   --color-warning-ink: #2D2105;
@@ -193,6 +195,8 @@
   --color-control-disabled: #7488A8;
   --color-error: #FF5D73;
   --color-error-text: #FF9AA8;
+  --color-spacing-flag: #FF5D73;
+  --color-transition-flag: #67D4FF;
   --color-warning: #FFB020;
   --color-warning-text: #FFCA68;
   --color-warning-ink: #2D2105;
@@ -2306,6 +2310,26 @@ select:focus-visible,
   margin-top: var(--space-2);
   background: var(--color-error);
   box-shadow: 0 0 var(--space-3) currentColor;
+}
+
+.geometry-issue-row[data-kind="spacing"] {
+  border-left: var(--size-3px) solid var(--color-spacing-flag);
+}
+
+.geometry-issue-row[data-kind="sprint"],
+.geometry-issue-row[data-kind="data"] {
+  border-left: var(--size-3px) solid var(--color-transition-flag);
+}
+
+.geometry-issue-row[data-kind="spacing"] .geometry-issue-dot {
+  background: var(--color-spacing-flag);
+  color: var(--color-spacing-flag);
+}
+
+.geometry-issue-row[data-kind="sprint"] .geometry-issue-dot,
+.geometry-issue-row[data-kind="data"] .geometry-issue-dot {
+  background: var(--color-transition-flag);
+  color: var(--color-transition-flag);
 }
 
 .geometry-issue-summary {

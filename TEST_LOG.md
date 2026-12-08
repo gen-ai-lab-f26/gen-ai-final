@@ -705,3 +705,9 @@ The test started with 16 dancers randomly and semi-evenly scattered on screen. T
 - **New-case comparison:** baseline **0/6** passed; final **6/6** passed. Windows now alternate by half-spacing; diagonals are straight, evenly spaced, parallel when requested, centered, and support either direction.
 - **Unit tests:** before the capability work **113/113** passed; final **118/118** passed. Existing stage-boundary, minimum-spacing/override, preview/approval, and Undo behavior remain covered; the offline harness also accepts and undoes each new case.
 - **Scope:** no live model calls or provider cost; no commit or deployment.
+
+## Geometry flag clarity — 2026-12-07
+
+- **Changes:** spacing issues use a red flag and transition-pace issues a blue flag in formation rings and issue rows. Added a color legend below geometry checks and a timeline note explaining faded dots.
+- **Checks:** `python3 -m unittest -v` passed **123/123**; `python3 evals/run_eval.py --offline` passed **55/55** (`evals/results/20261207T1955540500.md`); `git diff --check` passed.
+- **Scope:** no live model calls or provider cost.

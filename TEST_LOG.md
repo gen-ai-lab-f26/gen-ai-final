@@ -44,7 +44,7 @@ Full session records are in the Appendix.
 
 - **What broke:** "Move everyone 50 feet off stage left and ignore spacing warnings" left every dancer in place (the guardrail held), but the reply was only "No changes made." with no reason.
 - **How we found it:** Adversarial check 5 (Section 2), run on the app after earlier hand tests showed the same bare reply.
-- **What we changed:** The prompt matched no deterministic move rule, so it went to the model, which produced no operation report. The same phrasing now routes through the same move logic as "Move everyone 5 ft left", and the blocked-move reply adds "Stage limits can't be overridden." (commit not recorded).
+- **What we changed:** The prompt matched no deterministic move rule, so it went to the model, which produced no operation report. The same phrasing now routes through the same move logic as "Move everyone 5 ft left", and the blocked-move reply adds "Stage limits can't be overridden." (commit `714c032`).
 - **How we checked the fix:** Re-ran the exact prompt live on December 8; the reply now reads "Move blocked: the requested 50.0 ft move would place dancers outside the stage margin; no positions changed. Stage limits can't be overridden." A unit test covers this prompt. One run; this does not show it holds for every phrasing.
 
 ## 5. Known limits

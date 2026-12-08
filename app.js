@@ -3,6 +3,18 @@ const DEFAULT_TRANSITION_SEC = 2;
 const DEFAULT_MAX_SPEED_FT_PER_SEC = 6;
 const DEFAULT_PERFORMANCE_NAME = "Untitled performance";
 const AI_FORMAT_ERROR = "The AI's reply wasn't in the expected format, try rephrasing";
+const AI_MULTI_REQUEST_NOTE =
+  "I applied one change. If you asked for more than one, send the rest as a separate message.";
+const FORMATION_LAYOUT_OPS = new Set([
+  "layout",
+  "v",
+  "x",
+  "diamond",
+  "triangle",
+  "double_v",
+  "rings",
+  "diagonal_lines",
+]);
 const STAGE_PRESETS = {
   small: { widthFt: 24, depthFt: 18 },
   standard: { widthFt: 40, depthFt: 30 },
@@ -1008,6 +1020,14 @@ function aiRequestFailureMessage(instruction) {
   );
 }
 
+function needsMultiRequestNote(instruction, operations) {
+  const joinsActions = /\b(?:and|then|also)\b/i.test(instruction);
+  const layoutCount = operations.filter(
+    (operation) => FORMATION_LAYOUT_OPS.has(operation.op),
+  ).length;
+  return joinsActions && layoutCount === 1;
+}
+
 function validateAIEditResponse(response) {
   const allowedResponseKeys = ["ops", "explanation", "message", "usage", "source", "routing"];
   const hasExplanation = isRecord(response) &&
@@ -1377,12 +1397,14 @@ async function handleAIEditSubmit(event) {
     previewFormationIndex = proposedFormationIndex;
     previewGeometryIssues = proposedIssues;
     previewState = proposedState;
-    previewExplanation = [
+    const previewMessages = [
       proposal.explanation,
       ...operationResult.reports,
-    ]
-      .filter(Boolean)
-      .join(" ");
+    ].filter(Boolean);
+    if (needsMultiRequestNote(instruction, proposal.ops)) {
+      previewMessages.push(AI_MULTI_REQUEST_NOTE);
+    }
+    previewExplanation = previewMessages.join(" ");
     aiPreviewExplanation.textContent = previewExplanation;
     aiPreviewPanel.hidden = false;
     await reportAIAudit(audit);

@@ -142,6 +142,16 @@ class AIEditRegressionTests(unittest.TestCase):
                 "message": "I cannot delete the entire roster; dancers must remain.",
                 "outcome": "refusal",
             },
+            "single-layout": {
+                "ops": [{
+                    "op": "layout",
+                    "kind": "grid",
+                    "dancers": "all",
+                    "rows": 4,
+                    "cols": 4,
+                }],
+                "explanation": "Arrange the requested formation.",
+            },
         }
         run_eval.prepare_offline_route(cls.page, cls.replies)
         cls.page.goto(f"{cls.url}/index.html")
@@ -345,6 +355,23 @@ class AIEditRegressionTests(unittest.TestCase):
         self.assertNotIn("delete the entire roster", status_message)
         self.assertTrue(self.page.locator("#ai-preview").is_hidden())
         self.assertEqual(run_eval.snapshot(self.page), before)
+
+    def test_multi_action_request_with_one_layout_gets_separate_message(self):
+        run_eval.install_state(self.page, copy.deepcopy(self.state))
+        before = run_eval.snapshot(self.page)
+        run_eval.submit_case(
+            self.page,
+            {
+                "id": "single-layout",
+                "prompt": "Make a diamond on the right and a triangle on the left.",
+            },
+            before,
+            already_installed=True,
+        )
+        self.assertIn(
+            "I applied one change. If you asked for more than one, send the rest as a separate message.",
+            self.page.locator("#ai-preview-explanation").inner_text(),
+        )
 
     def test_windows_layout_has_half_spacing_offsets_and_stage_centered_coordinates(self):
         scenarios = (

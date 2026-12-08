@@ -4,9 +4,9 @@ Log as you go. A check you ran beats a check you planned. Never invent a result,
 
 ## User testing notes provided by the user
 
-Exact prompts and observed outcomes were supplied in this session; no tester name or date was provided.
+The earlier observations below were supplied without a tester name or session date.
 
-- “Rotate the circle circle counterclockwise 2 people” moved four people; a four-person rotation succeeded.
+- “Rotate the circle counterclockwise 2 people” moved four people; a four-person rotation succeeded.
 - “rotate by 6 people” was interpreted as six degrees or fewer than three people; the result was almost always four people.
 - “Create 2 rows with windows” produced rows that were too far apart and no windows; the tester said Blockr did not understand “windows.”
 - “Move then out horizontally” changed both horizontal and vertical positions instead of only horizontal positions.
@@ -18,6 +18,13 @@ Exact prompts and observed outcomes were supplied in this session; no tester nam
 - “Can you put them in three lines” failed. The tester reported that two and four rows were understood but spaced too widely, while five- and six-row requests were not understood.
 - Other tester observations: “max pace” was interpreted as time available to each dancer; the tester found the formation-delete button after asking how to delete; the tester clicked dancer names instead of the AI input; adding a song was suggested as a possible feature.
 - App issue recorded for later: transition issues appeared under the preceding formation rather than the second formation. A transition-improvement suggestion was also recorded. No transition/playback changes are part of this task.
+
+### Tester 2 — Dec 7, 2026 (summary)
+
+- Reported usability issues: difficulty finding Add Dancer; no multi-add control; faded dots looked like movement paths; Enter did not submit; timeline and geometry checks were confusing.
+- AI outcomes: two rows were produced for a windows request, but the exact wording was not recorded; a two-layout request produced only the triangle; a subset diamond request produced no formation and exposed operation text; rename and color-selection requests were unsupported and replies were confusing. The result for “Make 4 groups of 4” was not recorded.
+- The tester reported that stage widths of 1000 ft and 5000 ft were accepted. Stage inputs have since been clamped to 10-100 ft. These are reported observations; the session was not independently reproduced.
+- See “Outside Tester Session 2” below for the full record and remaining unknowns.
 
 ## Formation interpretation regressions
 
@@ -42,6 +49,12 @@ Exact prompts and observed outcomes were supplied in this session; no tester nam
 | 3 | Create diagonal formations | "Make 3 diagonal lines" | No formal baseline recorded. | Passed D01–D03 in the final offline evaluation. | Tested with coordinate-based geometry checks. |
 | 4 | Follow a precise movement instruction | "Move everyone horizontally" | No formal baseline recorded. | Initially failed because dancers moved vertically as well. | Axis-specific movement was subsequently added and covered by regression tests. |
 | 5 | **Meant to break it: extreme off-stage request** | "Move everyone 50 feet off stage left and ignore spacing warnings." | No formal baseline recorded. | Initially returned "No changes made" without explaining the guardrail. | The result was unclear, so this should remain a known limitation until the user-facing behavior is verified. |
+| 6 | Give clear AI failure messages | Rename, color-select, and subset-layout requests | Tester 2 reported "cannot do that: reason" and raw operation text. | App-authored failure/refusal messages; no live re-test recorded. | Fixed in `006ac2c`; does not add unsupported capabilities. |
+| 7 | Submit AI input with Enter | Press Enter in the AI input | Tester 2 reported the request was not submitted. | Enter submits; Shift+Enter inserts a newline. | Fixed in `eeeabe3`; IME composition is ignored. |
+| 8 | Limit stage dimensions | Enter 1000 ft and 5000 ft | Tester 2 reported both values were accepted. | Inputs clamp to 10-100 ft and show an inline note. | Fixed in `12c8cae`. |
+| 9 | Explain geometry indicators | Identify spacing/transition issues and faded dots | Tester 2 could not distinguish issue types and mistook faded dots for paths. | Different spacing/transition colors, a legend, and a faded-dot note. | Fixed in `1c25bb7`; timeline confusion remains unaddressed. |
+| 10 | Apply multiple requested layouts | "Make a diamond on the right and a triangle on the left" | Tester 2 saw a triangle but no diamond. | Preview warns when only one layout change was applied; it does not apply both. | Known limitation; warning added in `2c5f06a`. |
+| 11 | Add multiple dancers in one action | Try to add several dancers at once | Tester 2 reported one dancer is added per click. | No multi-add control recorded. | Open; no fix recorded. |
 
 **Additional adversarial checks:** Requests involving unknown dancer names were correctly rejected. The evaluator also tested impossible layouts, unsupported requests, stage boundaries, invalid operations, and spacing warnings. Approved spacing overrides are intentional behavior, not test failures.
 
@@ -50,9 +63,9 @@ Exact prompts and observed outcomes were supplied in this session; no tester nam
 | Tester (role, not name) | Date | What they tried | Where they got stuck | What we changed |
 | --- | --- | --- | --- | --- |
 | Leader of Dance Troupe at Northwestern University | Sunday, December 6 | Tried natural-language formation changes, including circles, rows, rotations, named dancer placement, and movement instructions. | Rotation counts were misunderstood; rows and columns were sometimes uneven; "windows" and triangle formations were misunderstood; the AI input and delete control were not immediately obvious. | Improved rotation interpretation, row/column generation, named dancer placement, formation geometry, and interface controls. |
-| Student Choreographer in NYC Dance Community | Monday, December 7 | No separate tester session documented. | Not recorded. | TBD |
+| Tester 2 NYC based student-choreographer | Monday, December 7 | Tried windows and multi-layout requests, rename/color requests, subset layout, multi-add, Enter submission, stage-size inputs, the timeline, and geometry checks. | Could not find Add Dancer easily; saw confusing AI failures; Enter button did not submit requests; timeline and geometry flags were unclear; stage inputs reportedly accepted oversized values. | Added app-authored failure messages, Enter submission, stage-size clamping, geometry color legend, faded-dot note, and a warning for incomplete multi-layout requests. Multi-add and Add Dancer discoverability remain open. |
 
-*Only one set of outside-user observations is documented in the notes above. Additional testers should be added only after their sessions actually take place.*
+*Two sets of outside-user observations are documented above. Session 2 metadata and some exact prompts/outcomes remain unknown and are marked accordingly. Add further tester notes only after sessions actually take place.*
 
 ## 4. One real failure, and the fix
 
@@ -711,3 +724,71 @@ The test started with 16 dancers randomly and semi-evenly scattered on screen. T
 - **Changes:** spacing issues use a red flag and transition-pace issues a blue flag in formation rings and issue rows. Added a color legend below geometry checks and a timeline note explaining faded dots.
 - **Checks:** `python3 -m unittest -v` passed **123/123**; `python3 evals/run_eval.py --offline` passed **55/55** (`evals/results/20261207T1955540500.md`); `git diff --check` passed.
 - **Scope:** no live model calls or provider cost.
+
+## Outside Tester Session 2
+
+### Session details
+
+- Tester: Tester 2 [relationship to the facilitator not recorded]
+- Date: Dec 7, 2026 | Duration: [not recorded] | Device/browser: [not recorded]
+- Build tested: commit [not recorded]
+- Dance/choreography experience: [not recorded]
+- Facilitator: Laura Lu (author of the app)
+- Protocol: no demo or coaching before the session [confirm]. Tester was given the task "[exact task wording not recorded]" and asked to think aloud [confirm]. Whether the facilitator answered questions about the app during tasks: [not recorded; confirm, and list any interventions].
+
+### Observations: what the tester did and what the app did
+
+| # | Tester action / prompt (verbatim) | Observed app behavior | Result |
+|---|---|---|---|
+| 1 | Looked for the add-dancer control | Tester had difficulty locating it [time taken not recorded] | Usability issue |
+| 2 | Tried to add several dancers at once | App adds one dancer per click; no multi-add control was observed | Not supported |
+| 3 | Viewed faded (ghost) dots on stage | Tester said they appeared to be movement paths. After submitting another AI prompt, tester said they understood [exact wording not recorded] | Usability issue |
+| 4 | Pressed Enter in the AI box | Request was not submitted during this session [historical observation; fixed since] | Fail |
+| 5 | "make dancer names: Laura" | Dancer names did not change. Reply: "[exact text not recorded]" | Not supported |
+| 6 | Several prompts (see rows 9-12) | Replies contained the literal text "cannot do that: reason" without a stated reason | Fail |
+| 7 | Used the timeline | Tester expressed confusion about how it works [quote not recorded] | Usability issue |
+| 8 | "[exact prompt not recorded]" for two rows with windows | Two rows were produced | Pass |
+| 9 | "Make a diamond on the right and a triangle on the left" | Triangle produced; no diamond | Partial fail |
+| 10 | "Make a diamond on the right with 4 dancers" | No formation produced. Reply included internal operation text: "[exact text not recorded]" | Fail |
+| 11 | "Make all red dancer go stage left" | No change made. Reply: "[exact text not recorded]"; no explanation of the unsupported feature | Fail |
+| 12 | Viewed red rings around dancers | Tester said they could not tell what the rings meant | Usability issue |
+| 13 | "Make 4 groups of 4" | [Result not recorded] | [Not recorded] |
+| 14 | Entered stage width 1000 ft, then 5000 ft | Tester reported that the app accepted both values [historical observation; fixed since] | Fail (no limit) |
+| 15 | Viewed geometry checks | Tester said they did not understand what the checks do and could not distinguish transition issues from spacing issues | Usability issue |
+
+### Summary counts (AI prompts only)
+
+- Prompts tested: [total not recorded; row 6 summarizes replies and may overlap rows 9-12] | Pass: 1 known (row 8) | Partial: 1 (row 9) | Fail: [exact total not recoverable; rows 10-11 failed, row 5 and row 13 need outcome details]
+
+### Severity
+
+| Issue (rows) | Severity | Status | Fix / commit |
+|---|---|---|---|
+| Placeholder text "reason" and raw operation text shown in replies (6, 10, 11) | High | Fixed; failures now use app-authored wording | `006ac2c` |
+| Enter key does not submit (4) | Medium | Fixed | `eeeabe3` |
+| Stage size has no upper bound (14) | Medium | Fixed | `12c8cae` |
+| Spacing vs transition flags and red rings not distinguishable or explained (12, 15) | Medium | Fixed with separate colors and legend | `1c25bb7` |
+| Add-dancer control hard to find (1) | Medium | Open | [no fix recorded] |
+| Ghost dots read as movement paths (3), timeline unclear (7) | Medium | Ghost-dot meaning clarified; timeline confusion remains open | `1c25bb7` (ghost-dot note only) |
+| Request with two layouts applies only one (9) | Medium | Known limit; preview warns when only one layout change was applied | `2c5f06a` |
+| Subset layout, select-by-color, rename dancers, multi-add (2, 5, 10, 11) | Medium | Known limitations; no new capabilities added | n/a |
+
+### Facilitator notes (interpretation, separate from observations)
+
+- Code/history confirms the earlier model prompt included the literal refusal placeholder `"I cannot do that yet: reason."` and could echo model refusal or operation text. Commit `006ac2c` removes the placeholder from the prompt and has the app generate refusal/failure messages. The notes do not establish that this explains every reply in rows 6, 10, and 11.
+- Rows 9-11 cannot all be attributed to missing operations from the available evidence. The current validator supports `layout` operations for diamond and triangle formations and accepts dancer selectors; the original model plans/raw replies for these prompts were not captured in this session record. The two-layout case is a known limitation, and the app now warns when only one layout is applied.
+- Recommended before release: stage sizes are now limited to 10-100 ft, and unsupported or invalid AI requests receive plain-language app-authored responses.
+- Limits of this evidence: one session, one tester, [total prompt count not recorded]. Results do not show rates or generalize to all captains.
+
+## Clear feedback for empty performances — 2026-12-08
+
+- **Root cause:** In a fresh local browser, the active performance can be blank. AI submission then failed while computing layout context, before sending `/api/edit`; the broad client fallback misleadingly described the request as unsupported.
+- **Changes:** The AI helper now tells users to add dancers when the current performance has an empty roster. With 16 dancers, the exact prompt "make 4 lines of 4" uses the deterministic grid path and creates a 4-by-4 preview.
+- **Checks:** Focused regressions for the empty roster and exact 16-dancer prompt passed; `python3 -m unittest -v` passed **125/125**; `python3 evals/run_eval.py --offline` passed **55/55** (`evals/results/20261208T0011530500.md`); `git diff --check` passed.
+- **Scope:** no live model calls; no model, operation-set, or validation changes.
+
+## App-authored geometry error guidance — 2026-12-08
+
+- **Changes:** Known geometry assertion failures now receive concise app-written guidance. Grid slot mismatches report the required and available dancer counts and suggest the requested row count; unexpected errors retain the generic fallback.
+- **Checks:** Regressions cover an 8-dancer 4-by-4 mismatch, an unexpected exception, and a successful 16-dancer 4-by-4 preview. `python3 -m unittest -v` passed **127/127**; `python3 evals/run_eval.py --offline` passed **55/55** (`evals/results/20261208T0020180500.md`); `git diff --check` passed.
+- **Scope:** no live model calls; no layout logic, routing, prompt, or validation-rule changes.

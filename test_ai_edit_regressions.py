@@ -344,6 +344,136 @@ class AIEditRegressionTests(unittest.TestCase):
         self.assertAlmostEqual(center_x, stage["widthFt"] / 2, delta=1)
         self.assertAlmostEqual(center_y, stage["depthFt"] / 2, delta=1)
 
+    def test_exact_four_lines_of_four_prompt_creates_a_grid_preview(self):
+        instruction = "make 4 lines of 4"
+        result = deterministic_edit_for_instruction(self.state, instruction)
+        self.assertIsNotNone(result)
+        operation = result["ops"][0]
+        self.assertEqual(
+            (operation["kind"], operation["rows"], operation["cols"]),
+            ("grid", 4, 4),
+        )
+
+        self.page.unroute("**/api/edit**")
+        replies = copy.deepcopy(self.replies)
+        replies["exact-grid"] = {**result, "source": "deterministic"}
+        run_eval.prepare_offline_route(self.page, replies)
+        run_eval.install_state(self.page, copy.deepcopy(self.state))
+        before = run_eval.snapshot(self.page)
+        response, _body, _ops, outcome, message, _latency = run_eval.submit_case(
+            self.page,
+            {"id": "exact-grid", "prompt": instruction},
+            before,
+            already_installed=True,
+        )
+        self.assertEqual(outcome, "accepted", f"HTTP {response.status}: {message}")
+        self.page.wait_for_function(
+            "() => !document.querySelector('#ai-preview').hidden"
+        )
+        preview = self.page.evaluate(
+            """({state, operation}) =>
+              FormationGeometry.applyStructuredOperations(
+                state, [operation], 0, [], state.settings
+              ).state""",
+            {"state": self.state, "operation": operation},
+        )
+        positions = preview["formations"][0]["positions"]
+        row_groups = {}
+        for dancer in preview["dancers"]:
+            point = positions[dancer["id"]]
+            row_groups.setdefault(round(point["y"], 6), []).append(point["x"])
+        self.assertEqual(len(row_groups), 4)
+        self.assertEqual([len(row) for row in row_groups.values()], [4, 4, 4, 4])
+        self.assertEqual(run_eval.snapshot(self.page), before)
+
+    def test_empty_performance_gets_clear_message_before_ai_request(self):
+        empty_state = copy.deepcopy(self.state)
+        empty_state["dancers"] = []
+        for formation in empty_state["formations"]:
+            formation["positions"] = {}
+        run_eval.install_state(self.page, empty_state)
+        edit_requests = []
+        self.page.on(
+            "request",
+            lambda request: edit_requests.append(request.url)
+            if request.url.endswith("/api/edit")
+            else None,
+        )
+        self.page.locator("#ai-edit-instruction").fill("make 4 lines of 4")
+        self.page.locator("#ai-edit-form").evaluate(
+            "form => form.requestSubmit()"
+        )
+        self.page.get_by_text(
+            "This performance has no dancers. Use Add Dancer to add dancers before asking for a formation.",
+            exact=True,
+        ).wait_for()
+        self.assertEqual(edit_requests, [])
+        self.assertTrue(self.page.locator("#ai-preview").is_hidden())
+
+    def test_grid_slot_mismatch_shows_app_authored_roster_message(self):
+        state = copy.deepcopy(self.state)
+        state["dancers"] = state["dancers"][:8]
+        dancer_ids = {dancer["id"] for dancer in state["dancers"]}
+        for formation in state["formations"]:
+            formation["positions"] = {
+                dancer_id: position
+                for dancer_id, position in formation["positions"].items()
+                if dancer_id in dancer_ids
+            }
+        self.page.unroute("**/api/edit**")
+        routed_operations = []
+
+        def deterministic_route(route):
+            request = route.request
+            if request.url.endswith("/api/edit/audit"):
+                route.fulfill(status=200, json={"ok": True})
+                return
+            payload = request.post_data_json
+            result = deterministic_edit_for_instruction(
+                payload["state"],
+                payload["instruction"],
+                payload["layoutContext"],
+            )
+            routed_operations.extend(result["ops"])
+            route.fulfill(status=200, json={**result, "source": "deterministic"})
+
+        self.page.route("**/api/edit**", deterministic_route)
+        run_eval.install_state(self.page, state)
+        self.page.locator("#ai-edit-instruction").fill("make 4 lines of 4")
+        self.page.locator("#ai-edit-form").evaluate(
+            "form => form.requestSubmit()"
+        )
+        message = (
+            "That layout needs 16 dancers but there are 8. Add or remove dancers, "
+            "or ask for 'make 4 lines' to split everyone evenly."
+        )
+        self.page.get_by_text(message, exact=True).wait_for()
+        self.assertEqual(routed_operations[0]["kind"], "grid")
+        self.assertEqual(len(routed_operations[0]["dancers"]), 8)
+        self.assertTrue(self.page.locator("#ai-preview").is_hidden())
+
+    def test_unknown_geometry_exception_keeps_generic_fallback(self):
+        run_eval.install_state(self.page, copy.deepcopy(self.state))
+        self.page.evaluate(
+            """() => {
+              FormationGeometry.applyStructuredOperations = () => {
+                throw new Error("unexpected test failure");
+              };
+            }"""
+        )
+        before = run_eval.snapshot(self.page)
+        response, _body, _ops, outcome, message, _latency = run_eval.submit_case(
+            self.page,
+            {"id": "circle", "prompt": "Make a circle."},
+            before,
+            already_installed=True,
+        )
+        self.assertEqual(outcome, "accepted", f"HTTP {response.status}: {message}")
+        status_message = self.page.locator("#ai-chat-status").inner_text()
+        self.assertIn("I can't do that yet: Make a circle.", status_message)
+        self.assertTrue(self.page.locator("#ai-preview").is_hidden())
+        self.assertEqual(run_eval.snapshot(self.page), before)
+
     def test_model_refusal_uses_app_authored_fallback_without_changing_formation(self):
         run_eval.install_state(self.page, copy.deepcopy(self.state))
         before = run_eval.snapshot(self.page)

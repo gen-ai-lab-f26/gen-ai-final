@@ -1021,6 +1021,36 @@ function aiRequestFailureMessage(instruction) {
   );
 }
 
+function knownAIEditFailureMessage(error, instruction) {
+  if (!(error instanceof Error)) return null;
+  const gridMismatch = error.message.match(
+    /(?:this )?grid has (\d+) slots but (\d+) dancers were selected/i,
+  );
+  if (gridMismatch) {
+    const [, requiredDancers, availableDancers] = gridMismatch;
+    const requestedRows = instruction.match(
+      /\b(\d+)\s+(?:lines?|rows?)\s+of\b/i,
+    )?.[1] ?? availableDancers;
+    return (
+      `That layout needs ${requiredDancers} dancers but there are ${availableDancers}. ` +
+      `Add or remove dancers, or ask for 'make ${requestedRows} lines' to split everyone evenly.`
+    );
+  }
+  if (error.name === "EditAssertionError") {
+    if (/outside the .*stage margin/i.test(error.message)) {
+      return "That change would put dancers outside the stage. Try a smaller or more centered layout.";
+    }
+    if (/shares a slot with/i.test(error.message)) {
+      return "That layout puts two dancers in the same spot. Try another arrangement.";
+    }
+    if (/an unintended dancer moved/i.test(error.message)) {
+      return "That change would move dancers outside the requested selection. Select the intended dancers and try again.";
+    }
+    return "That change does not satisfy a geometry rule. Try a different arrangement.";
+  }
+  return null;
+}
+
 function needsMultiRequestNote(instruction, operations) {
   const joinsActions = /\b(?:and|then|also)\b/i.test(instruction);
   const layoutCount = operations.filter(
@@ -1253,6 +1283,13 @@ async function handleAIEditSubmit(event) {
   event.preventDefault();
   const instruction = aiEditInstruction.value.trim();
   if (!instruction || isEditingDisabled()) return;
+  if (stageBlockingState.dancers.length === 0) {
+    setAIStatus(
+      "This performance has no dancers. Use Add Dancer to add dancers before asking for a formation.",
+      true,
+    );
+    return;
+  }
 
   const audit = {
     instruction,
@@ -1428,7 +1465,11 @@ async function handleAIEditSubmit(event) {
     refreshFormationIssueBadges();
     renderGeometryIssues();
     renderStage();
-    setAIStatus(aiRequestFailureMessage(instruction), true);
+    setAIStatus(
+      knownAIEditFailureMessage(error, instruction) ??
+        aiRequestFailureMessage(instruction),
+      true,
+    );
   } finally {
     isAIRequestPending = false;
     updateFormationControls();

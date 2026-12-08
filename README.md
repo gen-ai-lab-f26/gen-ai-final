@@ -4,7 +4,7 @@
 
 - **Team:** ll5353 (solo)
 - **Product Page:** `https://gen-ai-lab-f26.github.io/gen-ai-final/`
-- **Live app or demo:** [Link, if you have one]
+- **Live app or demo:** https://blockr-j358.onrender.com
 
 ## Start here
 

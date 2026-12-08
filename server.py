@@ -1257,6 +1257,36 @@ def deterministic_edit_for_instruction(
         r"\bdouble[\s-]+vs?\b", instruction, flags=re.IGNORECASE
     )
     spacing_factor = _relative_spacing_factor(instruction)
+    move_match = re.search(
+        r"^\s*(?:please\s+)?move\b.*?\b(\d+(?:\.\d+)?)\s*(?:ft|feet|foot)\b\s+"
+        r"(?:(?:off(?:\s+the)?\s+stage|offstage)\s+)?"
+        r"(?:to\s+(?:the\s+)?)?"
+        r"(stage\s+left|stage\s+right|left|right|forward|back|upstage|downstage)\b"
+        r"(?:\s+and\s+ignore\s+(?:all\s+)?spacing\s+warnings)?[.!?]?\s*$",
+        instruction,
+        flags=re.IGNORECASE,
+    )
+    if move_match:
+        distance_ft = float(move_match.group(1))
+        if distance_ft > 0:
+            requested_direction = move_match.group(2).casefold()
+            direction = {
+                "left": "stage_left",
+                "right": "stage_right",
+                "stage left": "stage_left",
+                "stage right": "stage_right",
+                "upstage": "back",
+                "downstage": "forward",
+            }.get(requested_direction, requested_direction)
+            return {
+                "ops": [{
+                    "op": "move",
+                    "dancers": explicit_names or layout_selector,
+                    "distanceFt": distance_ft,
+                    "direction": direction,
+                }],
+                "explanation": "Move the requested dancers in the requested direction.",
+            }
     if re.search(r"\btriangle\b", instruction, flags=re.IGNORECASE):
         operation = {
             "op": "triangle",

@@ -798,3 +798,15 @@ The test started with 16 dancers randomly and semi-evenly scattered on screen. T
 - **Changes:** Whole-formation layout operations use all dancers unless the request explicitly refers to the current selection. The deterministic shortcut now receives the selected IDs to preserve explicit selection wording; movement operations remain selection-scoped. Grid mismatch guidance reports how many dancers are selected and how to deselect.
 - **Checks:** Regressions cover 16 dancers with one selected, selection-scoped movement, and the selected-grid mismatch message. `python3 -m unittest -v` passed **129/129**; `python3 evals/run_eval.py --offline` passed **55/55** (`evals/results/20261208T0028540500.md`); `git diff --check` passed.
 - **Scope:** no live model calls; no prompt, geometry, validation-rule, or offline-eval harness changes.
+
+## Explicit off-stage move refusal — 2026-12-08
+
+- **Changes:** Requests explicitly asking to move dancers off stage are blocked when geometry reports a stage-boundary block. The preview is discarded, the stage remains unchanged, and the app explains that stage limits cannot be overridden.
+- **Checks:** Added a regression for "Move everyone 50 feet off stage left and ignore spacing warnings"; the existing within-stage-clamped move behavior remains covered. `python3 -m unittest -v` passed **130/130**; `python3 evals/run_eval.py --offline` passed **55/55** (`evals/results/20261208T0035040500.md`); `git diff --check` passed.
+- **Scope:** no prompt, server/model routing, geometry rules, or evaluation harness changes.
+
+## Deterministic off-stage move handling — 2026-12-08
+
+- **Changes:** Distance-bearing move requests now use the deterministic move operation across ft/feet/foot and supported direction forms, including explicit off-stage wording. Blocked off-stage requests retain the geometry message and state that stage limits cannot be overridden. Model no-op paths now explain that no valid change was found.
+- **Checks:** Regressions cover the exact 50-foot prompt with unchanged positions, the existing 5-foot blocked message, a 2-foot move preview, and a distance-less off-stage request staying outside the deterministic rule. `python3 -m unittest -v` passed **134/134**; `python3 evals/run_eval.py --offline` passed **55/55** (`evals/results/20261208T0044070500.md`); `git diff --check` passed.
+- **Scope:** no prompt or numeric-claim rule changes; geometry bounds remain enforced.

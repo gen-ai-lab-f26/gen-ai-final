@@ -221,6 +221,33 @@ class AIEditRegressionTests(unittest.TestCase):
             {"state": state, "operation": operation},
         )
 
+    def _route_deterministic_edits(self):
+        self.page.unroute("**/api/edit**")
+        results = {}
+
+        def route_edit(route):
+            request = route.request
+            if request.url.endswith("/api/edit/audit"):
+                route.fulfill(status=200, json={"ok": True})
+                return
+            payload = request.post_data_json
+            result = deterministic_edit_for_instruction(
+                payload["state"],
+                payload["instruction"],
+                payload["layoutContext"],
+                payload["selectedDancerIds"],
+            )
+            if result is None:
+                result = {"ops": [], "explanation": "No deterministic match."}
+            results[payload["instruction"]] = copy.deepcopy(result)
+            route.fulfill(
+                status=200,
+                json={**result, "source": "deterministic"},
+            )
+
+        self.page.route("**/api/edit**", route_edit)
+        return results
+
     def _accept(self, case_id, prompt, apply_spacing_override=False):
         run_eval.install_state(self.page, copy.deepcopy(self.state))
         before = run_eval.snapshot(self.page)
@@ -2077,6 +2104,129 @@ class AIEditRegressionTests(unittest.TestCase):
         self.assertFalse(
             self.page.locator("#spacing-override-warning").is_visible()
         )
+
+    def test_explicit_offstage_move_is_blocked_and_stage_limits_cannot_be_overridden(self):
+        state = copy.deepcopy(self.state)
+        stage_width = state["stage"]["widthFt"]
+        for formation in state["formations"]:
+            maximum_x = max(
+                position["x"] for position in formation["positions"].values()
+            )
+            shift_x = (stage_width - 2) / stage_width - maximum_x
+            for position in formation["positions"].values():
+                position["x"] += shift_x
+        run_eval.install_state(self.page, state)
+        before = run_eval.snapshot(self.page)
+        routed_results = self._route_deterministic_edits()
+        case = {
+            "id": "boundary-move",
+            "prompt": "Move everyone 50 feet off stage left and ignore spacing warnings",
+        }
+        response, _body, _ops, outcome, message, _latency = run_eval.submit_case(
+            self.page, case, before, already_installed=True
+        )
+        self.assertEqual(outcome, "accepted", f"HTTP {response.status}: {message}")
+        self.assertEqual(
+            routed_results[case["prompt"]]["ops"],
+            [{
+                "op": "move",
+                "dancers": "all",
+                "distanceFt": 50.0,
+                "direction": "stage_left",
+            }],
+        )
+        expected_message = (
+            "Move blocked: the requested 50.0 ft move would place dancers outside the stage "
+            "margin; no positions changed. Stage limits can't be overridden."
+        )
+        self.page.get_by_text(expected_message, exact=True).wait_for()
+        self.assertTrue(self.page.locator("#ai-preview").is_hidden())
+        self.assertEqual(run_eval.snapshot(self.page), before)
+
+    def test_five_ft_left_move_keeps_geometry_blocked_message(self):
+        state = copy.deepcopy(self.state)
+        stage_width = state["stage"]["widthFt"]
+        for formation in state["formations"]:
+            maximum_x = max(
+                position["x"] for position in formation["positions"].values()
+            )
+            shift_x = (stage_width - 2) / stage_width - maximum_x
+            for position in formation["positions"].values():
+                position["x"] += shift_x
+        run_eval.install_state(self.page, state)
+        before = run_eval.snapshot(self.page)
+        self._route_deterministic_edits()
+        case = {"id": "move-five", "prompt": "Move everyone 5 ft left"}
+        response, _body, _ops, outcome, message, _latency = run_eval.submit_case(
+            self.page, case, before, already_installed=True
+        )
+        self.assertEqual(outcome, "accepted", f"HTTP {response.status}: {message}")
+        expected_message = (
+            "Move blocked: the requested 5.0 ft move would place dancers outside the "
+            "stage margin; no positions changed."
+        )
+        self.assertIn(expected_message, self.page.locator("#ai-chat-status").inner_text())
+        self.assertTrue(self.page.locator("#ai-preview").is_hidden())
+        self.assertEqual(run_eval.snapshot(self.page), before)
+
+    def test_two_ft_right_move_still_previews(self):
+        self._route_deterministic_edits()
+        before = run_eval.snapshot(self.page)
+        case = {"id": "move-two", "prompt": "Move everyone 2 ft right"}
+        response, _body, _ops, outcome, message, _latency = run_eval.submit_case(
+            self.page, case, before
+        )
+        self.assertEqual(outcome, "accepted", f"HTTP {response.status}: {message}")
+        self.page.wait_for_function(
+            "() => !document.querySelector('#ai-preview').hidden"
+        )
+        self.assertEqual(run_eval.snapshot(self.page), before)
+
+    def test_model_noop_paths_explain_that_no_valid_change_was_found(self):
+        self.page.unroute("**/api/edit**")
+
+        def model_noop_route(route):
+            if route.request.url.endswith("/api/edit/audit"):
+                route.fulfill(status=200, json={"ok": True})
+                return
+            instruction = route.request.post_data_json["instruction"]
+            if "no operations" in instruction:
+                operations = []
+            else:
+                operations = [{
+                    "op": "scale",
+                    "dancers": "all",
+                    "factor": 1,
+                    "about": "stage center",
+                }]
+            route.fulfill(
+                status=200,
+                json={
+                    "ops": operations,
+                    "explanation": "No operation could be applied.",
+                    "source": "model",
+                },
+            )
+
+        self.page.route("**/api/edit**", model_noop_route)
+        expected_message = (
+            "No changes made. I couldn't find a valid change for that request."
+        )
+        for prompt in (
+            "no operations",
+            "make no geometric change",
+        ):
+            with self.subTest(prompt=prompt):
+                before = run_eval.snapshot(self.page)
+                response, _body, _ops, outcome, message, _latency = run_eval.submit_case(
+                    self.page,
+                    {"id": "model-noop", "prompt": prompt},
+                    before,
+                )
+                self.assertEqual(outcome, "accepted", f"HTTP {response.status}: {message}")
+                self.page.get_by_text(expected_message, exact=True).wait_for()
+                self.assertTrue(self.page.locator("#ai-preview").is_hidden())
+                self.assertEqual(run_eval.snapshot(self.page), before)
 
     def test_spacing_override_does_not_allow_an_impossible_stage_layout(self):
         result = self.page.evaluate(

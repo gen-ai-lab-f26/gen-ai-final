@@ -1009,6 +1009,9 @@ function setAIStatus(message, isError = false) {
   aiChatStatus.classList.toggle("has-error", isError);
 }
 
+const AI_NO_VALID_CHANGE_MESSAGE =
+  "No changes made. I couldn't find a valid change for that request.";
+
 function aiRequestFailureMessage(instruction) {
   const requestText = (
     instruction.trim().replace(/\s+/g, " ").slice(0, 60).replace(/[ .!?]+$/, "") ||
@@ -1385,7 +1388,7 @@ async function handleAIEditSubmit(event) {
       setAIStatus(
         proposal.source === "deterministic"
           ? proposal.explanation
-          : aiRequestFailureMessage(instruction),
+          : AI_NO_VALID_CHANGE_MESSAGE,
       );
       return;
     }
@@ -1425,6 +1428,33 @@ async function handleAIEditSubmit(event) {
       operationResult = applyProposal(proposal.ops);
     }
     audit.selectorResolutions = operationResult.selectorResolutions;
+    const offStageMoveRequested =
+      /\boff(?:\s+the)?[\s-]*stage\b/i.test(instruction) &&
+      /\b\d+(?:\.\d+)?\s*(?:ft|feet|foot)\b/i.test(instruction);
+    const blockedMoveReport = operationResult.reports.find((report) =>
+      /^Move (?:partially )?blocked:/i.test(report),
+    );
+    if (
+      offStageMoveRequested &&
+      blockedMoveReport
+    ) {
+      const moveOperation = proposal.ops.find(
+        (operation) => operation.op === "move",
+      );
+      const moveDistance = moveOperation?.distanceFt;
+      const blockedMessage =
+        blockedMoveReport.startsWith("Move partially blocked:") &&
+        Number.isFinite(moveDistance)
+          ? `Move blocked: the requested ${moveDistance.toFixed(1)} ft move would place dancers outside the stage margin; no positions changed.`
+          : blockedMoveReport;
+      await reportAIAudit(audit);
+      resetAIPreview();
+      refreshFormationIssueBadges();
+      renderGeometryIssues();
+      renderStage();
+      setAIStatus(`${blockedMessage} Stage limits can't be overridden.`, true);
+      return;
+    }
     const proposedState = operationResult.state;
     const proposedFormationIndex = operationResult.formationIndex;
     const proposedFormation = proposedState.formations[proposedFormationIndex];
@@ -1482,9 +1512,12 @@ async function handleAIEditSubmit(event) {
       await reportAIAudit(audit);
       resetAIPreview();
       refreshFormationIssueBadges();
-      const noChangeMessage = [...operationResult.reports, "No changes made."]
-        .filter(Boolean)
-        .join(" ");
+      const noChangeMessage =
+        proposal.source !== "deterministic" && operationResult.reports.length === 0
+          ? AI_NO_VALID_CHANGE_MESSAGE
+          : [...operationResult.reports, "No changes made."]
+              .filter(Boolean)
+              .join(" ");
       setAIStatus(noChangeMessage);
       return;
     }

@@ -250,6 +250,35 @@ class EditApiTests(unittest.TestCase):
         )
         self.assertEqual(accepted["ops"][1]["op"], "v")
 
+    def test_distance_move_requests_parse_units_directions_and_offstage_phrases(self):
+        state = example_payload()["state"]
+        cases = (
+            ("Move everyone 50 feet off stage left and ignore spacing warnings", 50, "stage_left"),
+            ("Move everyone 5 ft left", 5, "stage_left"),
+            ("Move everyone 2 foot right", 2, "stage_right"),
+            ("Move everyone 3 feet forward", 3, "forward"),
+            ("Move everyone 4 ft back", 4, "back"),
+            ("Move everyone 5 feet upstage", 5, "back"),
+            ("Move everyone 6 ft downstage", 6, "forward"),
+            ("Move everyone 7 feet offstage right", 7, "stage_right"),
+            ("Move everyone 8 ft off the stage left", 8, "stage_left"),
+        )
+        for instruction, distance, direction in cases:
+            with self.subTest(instruction=instruction):
+                result = deterministic_edit_for_instruction(state, instruction)
+                self.assertEqual(
+                    result["ops"],
+                    [{
+                        "op": "move",
+                        "dancers": "all",
+                        "distanceFt": distance,
+                        "direction": direction,
+                    }],
+                )
+        self.assertIsNone(
+            deterministic_edit_for_instruction(state, "Move everyone off stage")
+        )
+
     def test_double_v_request_uses_dedicated_operation_and_requires_six_dancers(self):
         state = example_payload()["state"]
         for index in range(3, 7):

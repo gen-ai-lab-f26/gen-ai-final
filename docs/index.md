@@ -6,7 +6,7 @@ AI-assisted stage blocking for dance team captains and choreographers. Describe 
 
 Blockr requires a shared access code. Contact me for access. The app runs on Render's free plan, so the first load after inactivity can take about a minute.
 
-![Blockr in use: "make 3 lines", then a circle, then playing the sequence](docs/blockr-demo.gif)
+![Blockr in use: "make 3 lines", then a circle, then playing the sequence](blockr-demo.gif)
 
 ## Who it's for
 
